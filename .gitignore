@@ -1,0 +1,35 @@
+# Rust build outputs
+/target/
+/xtask/target/
+
+# Node / Tailwind tooling
+/node_modules/
+
+# Generated app outputs
+/dist/
+/build/
+/output/
+/.tmp/
+/temp/
+/cache/
+/logs/
+
+# Temporary files
+*.log
+*.tmp
+*.part
+
+# Secrets and signing keys
+.env
+.env.*
+!.env.example
+/keys/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Editor files
+.vs/
+.vscode/
+.idea/

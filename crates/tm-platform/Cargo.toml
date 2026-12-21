@@ -1,0 +1,15 @@
+[package]
+name = "tm-platform"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tm-domain.workspace = true
+directories.workspace = true
+rfd = { workspace = true, optional = true }
+tokio = { version = "1", features = ["rt", "macros"], optional = true }
+
+[features]
+default = []
+rfd = ["dep:rfd", "dep:tokio"]
