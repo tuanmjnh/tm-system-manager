@@ -3,13 +3,14 @@
 GPUI is pre-1.0. Breaking changes may occur between releases.
 
 Current pins:
-- `gpui = "=0.3.0"`
-- `gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] }`
+- `gpui-kit = "1.1.0"` (brings the matching GPUI 0.3.0 family, `gpui-base`, `gpui-component` and `gpui-kit-assets`; aliased as `gpui` in `src/main.rs`)
 - `Cargo.lock` is committed.
 
+The app does not depend on `gpui` directly; all GPUI imports resolve through `gpui_kit` (`extern crate gpui_kit as gpui;`). Never add a direct `gpui` dependency next to `gpui-kit` — Cargo would treat it as a second crate and types would not match.
+
 For every upgrade:
-1. Read GPUI and `gpui_platform` release notes.
-2. Update both dependencies together (exact `=` versions).
+1. Read gpui-kit, gpui-component and GPUI release notes.
+2. Update `gpui-kit` (which moves the GPUI family together) and refresh `Cargo.lock`.
 3. Review the MSRV and system dependency matrix; `rust-toolchain.toml` tracks `stable`, so record the rustc version used for verification.
 4. Build on Windows, macOS, Linux X11 and Linux Wayland targets that the app claims to support.
 5. Recheck window/titlebar behavior, key binding/context APIs, focus handling and element API changes.

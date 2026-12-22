@@ -1,8 +1,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    deferred, div, prelude::*, px, App, ClickEvent, MouseButton, MouseDownEvent, SharedString,
-    Window,
+    deferred, div, prelude::*, px, relative, App, ClickEvent, MouseButton, MouseDownEvent,
+    SharedString, Window,
 };
 
 use super::icons::Icon;
@@ -74,7 +74,7 @@ pub fn overlay(
                 div()
                     .id("app-dialog-card")
                     .w(px(440.))
-                    .max_w(px(560.))
+                    .max_w(relative(0.92))
                     .rounded(theme.r(14.))
                     .bg(theme.surface)
                     .border_1()

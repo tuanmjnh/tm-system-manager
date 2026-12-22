@@ -123,7 +123,11 @@ fn roots_check(settings: &GlobalSettings, from_defaults: bool) -> Check {
 fn bounds_check(settings: &GlobalSettings) -> Check {
     let problems = settings.violations();
     if problems.is_empty() {
-        check("settings.bounds", CheckStatus::Ok, "runtime, ports, network")
+        check(
+            "settings.bounds",
+            CheckStatus::Ok,
+            "runtime, ports, network",
+        )
     } else {
         check("settings.bounds", CheckStatus::Fail, problems.join("; "))
     }

@@ -43,12 +43,7 @@ pub fn header(
                         .child(title),
                 )
                 .when_some(description, |this, desc| {
-                    this.child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(theme.muted)
-                            .child(desc),
-                    )
+                    this.child(div().text_size(px(12.)).text_color(theme.muted).child(desc))
                 }),
         )
         .child(

@@ -271,8 +271,12 @@ pub fn export_sqlite_table_jsonl(
 ) -> Result<ExportResult, String> {
     let conn = open_read_only(db_path)?;
     let columns = read_table_columns(&conn, table)?;
-    let file = File::create(output_path)
-        .map_err(|err| format!("Failed to create export file '{}': {err}", output_path.display()))?;
+    let file = File::create(output_path).map_err(|err| {
+        format!(
+            "Failed to create export file '{}': {err}",
+            output_path.display()
+        )
+    })?;
     let mut writer = BufWriter::new(file);
     let mut hasher = Sha256::new();
 

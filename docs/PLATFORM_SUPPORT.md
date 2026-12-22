@@ -20,4 +20,4 @@ Only claim a platform as production-supported after:
 - App-data paths (`directories` crate) and cleanup are verified.
 - Packaging, signing and (once implemented) updater install/relaunch are tested.
 
-`gpui_platform` enables `font-kit`, `wayland` and `x11` features in `Cargo.toml`. Linux builds need the system packages listed in the README. Windows builds work with those features enabled because the Windows backend ignores the X11/Wayland code.
+The platform layer comes from `gpui-kit` (which re-exports `gpui_platform` 0.3.0); `Cargo.toml` no longer lists `gpui` or `gpui_platform` directly. Linux builds need the system packages listed in the README. Windows builds ignore the X11/Wayland code.

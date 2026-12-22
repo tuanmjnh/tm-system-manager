@@ -207,7 +207,7 @@ impl Default for Settings {
             style: AppStyle::Minimal,
             channel: Channel::Stable,
             max_concurrent_downloads: MAX_CONCURRENT_DOWNLOADS,
-            auto_check_updates: true,
+            auto_check_updates: false,
             auto_download_updates: false,
             language: Language::English,
             sidebar_mode: SidebarMode::Expanded,

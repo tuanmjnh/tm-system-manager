@@ -39,11 +39,7 @@ pub fn overlay(
     let close_for_footer =
         move |event: &ClickEvent, window: &mut Window, cx: &mut App| on_close(event, window, cx);
 
-    let fullscreen_icon = if fullscreen {
-        Icon::Copy
-    } else {
-        Icon::Square
-    };
+    let fullscreen_icon = if fullscreen { Icon::Copy } else { Icon::Square };
     let fullscreen_label = if fullscreen {
         t(lang, "doc.exit_fullscreen")
     } else {

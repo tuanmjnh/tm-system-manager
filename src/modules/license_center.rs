@@ -2,7 +2,7 @@
 //!
 //! Strictly read-only. Does not retrieve, store, log, or bypass product keys or activation.
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct LicenseSnapshot {
     pub windows_product: String,
     pub windows_version: String,

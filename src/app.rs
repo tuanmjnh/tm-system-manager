@@ -1,4 +1,4 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui::{
     actions, anchored, deferred, div, linear_color_stop, linear_gradient, point, prelude::*, px,
@@ -11,10 +11,10 @@ use crate::components::icons::{icon, Icon};
 use crate::components::input::{self, TextInput};
 use crate::components::textarea::TextArea;
 use crate::components::theme::Theme;
-use crate::components::toast::{Toast, ToastKind};
 use crate::components::{
-    alert, base_page, bento_grid, breadcrumb, card, dialog, empty_state, form, grid_list, markdown,
-    modal, popover, row_actions, slideover, titlebar, toast, tooltip, tree_menu, typography,
+    alert, base_page, bento_grid, breadcrumb, card, carousel, code_block, color_picker,
+    date_picker, dialog, empty_state, file_preview, form, grid_list, kbd, markdown, modal, popover,
+    progress_ring, row_actions, select, slideover, titlebar, tooltip, tree_menu, typography,
     view_mode_toggle, widgets,
 };
 use crate::services::account::AccountStore;
@@ -27,34 +27,30 @@ use crate::services::storage::{AppPaths, CleanupReport, StorageUsage};
 use crate::services::update::{UpdateCheckResult, UpdateInstallResult, UpdateService};
 use crate::services::updates::{UpdateManager, UpdatePhase, Version};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ToastKind {
+    Info,
+    Success,
+    Warning,
+    Danger,
+}
+
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const TICK_MS: u64 = 500;
 /// Height shared by the page status bar and the sidebar footer.
 const FOOTER_HEIGHT: f32 = 33.;
 
-const DEMO_DOWNLOAD_URLS: [&str; 3] = [
-    "https://example.com/downloads/design-assets-v2.zip",
-    "https://updates.example.org/packages/telemetry-report.csv",
-    "https://cdn.example.net/videos/product-tour-1080p.mp4",
-];
-
-const DEMO_BATCH_TITLES: [&str; 3] = [
-    "Index workspace files",
-    "Generate image thumbnails",
-    "Export report bundle",
-];
+const DEMO_BATCH_TITLES: [&str; 3] = ["demo.task.index", "demo.task.thumbs", "demo.task.export"];
 
 actions!(
     app,
     [
         ShowOverview,
-        ShowDownloads,
         ShowUpdates,
         ShowResources,
         ShowSettings,
         ShowComponents,
         Refresh,
-        FocusDownloadInput,
         DismissOverlay,
         OpenCommandPalette,
     ]
@@ -136,7 +132,7 @@ const NAV_GROUPS: [NavGroup; 4] = [
         icon: Icon::Rocket,
         items: &[
             NavTarget::Screen(Screen::YtDlp),
-            NavTarget::Screen(Screen::Downloads),
+            NavTarget::Screen(Screen::Updates),
             NavTarget::Screen(Screen::Resources),
         ],
     },
@@ -154,7 +150,6 @@ enum Screen {
     DataManager,
     WindowsCare,
     LicenseCenter,
-    Downloads,
     YtDlp,
     Updates,
     Resources,
@@ -164,16 +159,17 @@ enum Screen {
 }
 
 impl Screen {
-    const ALL: [Screen; 9] = [
+    const ALL: [Screen; 10] = [
         Screen::Overview,
         Screen::AppManager,
         Screen::DataManager,
         Screen::WindowsCare,
         Screen::LicenseCenter,
         Screen::YtDlp,
-        Screen::Downloads,
+        Screen::Updates,
         Screen::Resources,
         Screen::Settings,
+        Screen::Components,
     ];
 
     fn module_id(self) -> crate::modules::ModuleId {
@@ -184,7 +180,6 @@ impl Screen {
             Screen::DataManager => ModuleId::DataManager,
             Screen::WindowsCare => ModuleId::WindowsCare,
             Screen::LicenseCenter => ModuleId::LicenseCenter,
-            Screen::Downloads => ModuleId::Downloads,
             Screen::YtDlp => ModuleId::YtDlp,
             Screen::Updates => ModuleId::Updates,
             Screen::Resources => ModuleId::Resources,
@@ -197,7 +192,6 @@ impl Screen {
         #[cfg(target_os = "macos")]
         return match self {
             Screen::Overview => "Cmd+1",
-            Screen::Downloads => "Cmd+2",
             Screen::Updates => "Cmd+3",
             Screen::Resources => "Cmd+4",
             Screen::Settings => "Cmd+5",
@@ -206,7 +200,6 @@ impl Screen {
         #[cfg(not(target_os = "macos"))]
         return match self {
             Screen::Overview => "Ctrl+1",
-            Screen::Downloads => "Ctrl+2",
             Screen::Updates => "Ctrl+3",
             Screen::Resources => "Ctrl+4",
             Screen::Settings => "Ctrl+5",
@@ -219,8 +212,16 @@ impl Screen {
 enum DialogKind {
     CleanupStorage,
     ClearBatchFinished,
-    ClearDownloadsFinished,
     InstallUpdate,
+    CancelTask(u64),
+    CancelYtDlpJob(u64),
+    CancelAllYtDlp,
+    ClearYtDlpFinished,
+    ClearYtDlpHistory,
+    InstallYtDlpTools,
+    DownloadFfmpeg,
+    ClearNotifications,
+    AccountLogout,
     Demo,
     About,
 }
@@ -262,6 +263,7 @@ enum SlideoverKind {
     Account,
     Settings,
     YtDlpTools,
+    YtDlpHistory,
     AppManagerConfig,
     DataManagerConfig,
     WindowsCareConfig,
@@ -295,12 +297,12 @@ pub struct AppView {
     tasks: std::sync::Arc<crate::services::task::TaskManager>,
     task_concurrency: usize,
     updates: crate::services::updates::UpdateManager,
-    download_input: Entity<TextInput>,
     ytdlp_input: Entity<TextArea>,
     ytdlp_preview_scroll: ScrollHandle,
     ytdlp_queue_scroll: ScrollHandle,
+    ytdlp_format_menu_scroll: ScrollHandle,
+    ytdlp_format_menu_open: bool,
     ytdlp: crate::modules::ytdlp::YtDlpManager,
-    download_url_error: Option<String>,
     showcase_input: Entity<TextInput>,
     showcase_email_input: Entity<TextInput>,
     showcase_accordion: Option<usize>,
@@ -336,14 +338,14 @@ pub struct AppView {
     storage_usage: Vec<StorageUsage>,
     cleanup_preview: Option<CleanupReport>,
     cleanup_report: Option<CleanupReport>,
-    toasts: Vec<Toast>,
-    next_toast_id: u64,
+    pending_notifications: Vec<(ToastKind, SharedString)>,
     notifications: Vec<AppNotification>,
     palette_open: bool,
     palette_input: Entity<TextInput>,
     context_menu: Option<Point<Pixels>>,
     title_menu: Option<Point<Pixels>>,
     window_maximized: bool,
+    viewport_width: f32,
     pub(crate) close_hovered: bool,
     notified_downloads: std::collections::HashSet<u64>,
     dialog: Option<ActiveDialog>,
@@ -351,6 +353,7 @@ pub struct AppView {
     slideover: Option<SlideoverKind>,
     settings_snapshot: Option<Settings>,
     popover_open: bool,
+    task_menu_pos: Option<Point<Pixels>>,
     grid_demo_mode: view_mode_toggle::ViewMode,
     grid_demo_sort: Option<(&'static str, grid_list::SortDirection)>,
     grid_demo_selected: std::collections::HashSet<String>,
@@ -358,6 +361,14 @@ pub struct AppView {
     tree_demo_nodes: Vec<tree_menu::TreeNode>,
     tree_demo_expanded: std::collections::HashSet<String>,
     tree_demo_selected: Option<String>,
+    showcase_select_open: bool,
+    showcase_select_index: usize,
+    showcase_date_year: i32,
+    showcase_date_month: u32,
+    showcase_date_day: Option<u32>,
+    showcase_color_index: usize,
+    showcase_carousel_index: usize,
+    showcase_file_index: usize,
     component_page: ComponentPage,
     open_rail_group: Option<usize>,
     sidebar_scroll: ScrollHandle,
@@ -416,8 +427,13 @@ impl AppView {
 
         let theme = Theme::for_mode(settings.theme, system_dark);
         let showcase_input = cx.new(|cx| TextInput::new("Type here to test the input", theme, cx));
-        let showcase_email_input = cx.new(|cx| TextInput::new("you@example.com", theme, cx));
-        let download_input = cx.new(|cx| TextInput::new("https://example.com/file.zip", theme, cx));
+        let showcase_email_input = cx.new(|cx| {
+            TextInput::new(
+                crate::i18n::t(settings.language, "account.placeholder.email"),
+                theme,
+                cx,
+            )
+        });
         let ytdlp_placeholder = crate::i18n::t(settings.language, "ytdlp.placeholder");
         let ytdlp_input = cx.new(|cx| TextArea::new(ytdlp_placeholder, theme, 68., 160., cx));
         let ytdlp_out = paths
@@ -453,15 +469,39 @@ impl AppView {
         } else {
             AccountTab::Login
         };
-        let account_login_username = cx.new(|cx| TextInput::new("username", theme, cx));
+        let account_login_username = cx.new(|cx| {
+            TextInput::new(
+                crate::i18n::t(settings.language, "account.placeholder.username"),
+                theme,
+                cx,
+            )
+        });
         let account_login_password = cx.new(|cx| {
             let mut input = TextInput::new("", theme, cx);
             input.set_masked(true, cx);
             input
         });
-        let account_reg_username = cx.new(|cx| TextInput::new("username", theme, cx));
-        let account_reg_display_name = cx.new(|cx| TextInput::new("Your name", theme, cx));
-        let account_reg_email = cx.new(|cx| TextInput::new("you@example.com", theme, cx));
+        let account_reg_username = cx.new(|cx| {
+            TextInput::new(
+                crate::i18n::t(settings.language, "account.placeholder.username"),
+                theme,
+                cx,
+            )
+        });
+        let account_reg_display_name = cx.new(|cx| {
+            TextInput::new(
+                crate::i18n::t(settings.language, "account.placeholder.name"),
+                theme,
+                cx,
+            )
+        });
+        let account_reg_email = cx.new(|cx| {
+            TextInput::new(
+                crate::i18n::t(settings.language, "account.placeholder.email"),
+                theme,
+                cx,
+            )
+        });
         let account_reg_password = cx.new(|cx| {
             let mut input = TextInput::new("", theme, cx);
             input.set_masked(true, cx);
@@ -472,8 +512,20 @@ impl AppView {
             input.set_masked(true, cx);
             input
         });
-        let account_profile_name = cx.new(|cx| TextInput::new("Your name", theme, cx));
-        let account_profile_email = cx.new(|cx| TextInput::new("you@example.com", theme, cx));
+        let account_profile_name = cx.new(|cx| {
+            TextInput::new(
+                crate::i18n::t(settings.language, "account.placeholder.name"),
+                theme,
+                cx,
+            )
+        });
+        let account_profile_email = cx.new(|cx| {
+            TextInput::new(
+                crate::i18n::t(settings.language, "account.placeholder.email"),
+                theme,
+                cx,
+            )
+        });
         let account_current_password = cx.new(|cx| {
             let mut input = TextInput::new("", theme, cx);
             input.set_masked(true, cx);
@@ -512,16 +564,17 @@ impl AppView {
         let update_install_rx = Some(update_service.subscribe_install());
 
         let window_maximized = window.is_maximized();
+        let viewport_width = window.viewport_size().width.as_f32();
         let mut view = Self {
             focus_handle: focus_handle.clone(),
             content_scroll: ScrollHandle::new(),
             slideover_scroll: ScrollHandle::new(),
             slideover_scroll_kind: None,
             screen: Screen::Overview,
-            app_manager: crate::modules::app_manager::AppManagerSnapshot::load_native(),
-            data_manager: crate::modules::data_manager::DataManagerSnapshot::load_native(),
-            windows_care: crate::modules::windows_care::WindowsCareSnapshot::load_native(),
-            license_center: crate::modules::license_center::LicenseSnapshot::load_native(),
+            app_manager: crate::modules::app_manager::AppManagerSnapshot::default(),
+            data_manager: crate::modules::data_manager::DataManagerSnapshot::default(),
+            windows_care: crate::modules::windows_care::WindowsCareSnapshot::default(),
+            license_center: crate::modules::license_center::LicenseSnapshot::default(),
             paths,
             settings: settings.clone(),
             settings_error: None,
@@ -544,12 +597,12 @@ impl AppView {
                 ),
                 settings.channel.clone(),
             ),
-            download_input: download_input.clone(),
             ytdlp_input: ytdlp_input.clone(),
             ytdlp_preview_scroll: ScrollHandle::new(),
             ytdlp_queue_scroll: ScrollHandle::new(),
+            ytdlp_format_menu_scroll: ScrollHandle::new(),
+            ytdlp_format_menu_open: false,
             ytdlp,
-            download_url_error: None,
             showcase_input: showcase_input.clone(),
             showcase_email_input: showcase_email_input.clone(),
             showcase_accordion: Some(0),
@@ -585,8 +638,7 @@ impl AppView {
             storage_usage,
             cleanup_preview: None,
             cleanup_report: None,
-            toasts: Vec::new(),
-            next_toast_id: 1,
+            pending_notifications: Vec::new(),
             notifications: vec![
                 AppNotification {
                     title: crate::i18n::t(lang_en, "notif.update_available").to_string(),
@@ -611,12 +663,14 @@ impl AppView {
             context_menu: None,
             title_menu: None,
             window_maximized,
+            viewport_width,
             close_hovered: false,
             dialog: None,
             doc_modal: None,
             slideover: None,
             settings_snapshot: None,
             popover_open: false,
+            task_menu_pos: None,
             grid_demo_mode: view_mode_toggle::ViewMode::List,
             grid_demo_sort: None,
             grid_demo_selected: std::collections::HashSet::new(),
@@ -648,6 +702,14 @@ impl AppView {
                 .map(String::from)
                 .collect(),
             tree_demo_selected: Some("grid-list".to_string()),
+            showcase_select_open: false,
+            showcase_select_index: 0,
+            showcase_date_year: 2026,
+            showcase_date_month: 12,
+            showcase_date_day: Some(22),
+            showcase_color_index: 0,
+            showcase_carousel_index: 0,
+            showcase_file_index: 0,
             component_page: ComponentPage::Data,
             open_rail_group: None,
             sidebar_scroll: ScrollHandle::new(),
@@ -692,24 +754,34 @@ impl AppView {
                     cx.notify();
                 }
             }));
-        if let Some(state_paths) = view.paths.clone() {
-            view.subscriptions
-                .push(cx.observe_window_bounds(window, move |this, window, cx| {
-                    crate::services::window_state::WindowState::save_for_window(
-                        window,
-                        &state_paths,
-                    );
-                    let maximized = window.is_maximized();
-                    if this.window_maximized != maximized {
-                        this.window_maximized = maximized;
-                        cx.notify();
-                    }
-                }));
-            let close_paths = view.paths.clone();
-            window.on_window_should_close(cx, move |window, _cx| {
-                if let Some(paths) = &close_paths {
+        let state_paths = view.paths.clone();
+        view.subscriptions
+            .push(cx.observe_window_bounds(window, move |this, window, cx| {
+                if let Some(paths) = &state_paths {
                     crate::services::window_state::WindowState::save_for_window(window, paths);
                 }
+                let maximized = window.is_maximized();
+                let width = window.viewport_size().width.as_f32();
+                let mut changed = false;
+                if (this.viewport_width - width).abs() > 0.5 {
+                    let was_compact = this.is_compact();
+                    this.viewport_width = width;
+                    if was_compact != this.is_compact() {
+                        this.open_rail_group = None;
+                    }
+                    changed = true;
+                }
+                if this.window_maximized != maximized {
+                    this.window_maximized = maximized;
+                    changed = true;
+                }
+                if changed {
+                    cx.notify();
+                }
+            }));
+        if let Some(close_paths) = view.paths.clone() {
+            window.on_window_should_close(cx, move |window, _cx| {
+                crate::services::window_state::WindowState::save_for_window(window, &close_paths);
                 true
             });
         }
@@ -723,14 +795,36 @@ impl AppView {
                 }
             }));
 
+        // Mirror the saved app theme into the gpui-kit global theme before the
+        // first frame so kit controls (ghost icons, buttons, switches) match it.
+        view.sync_input_theme(cx);
+
         if let Some(warning) = startup_warning {
             view.push_toast(ToastKind::Warning, warning);
         }
-        if view.settings.auto_check_updates {
-            let _ = view.updates.check_now();
-        }
 
         window.focus(&focus_handle, cx);
+        cx.spawn(async move |this, cx| {
+            let loaded = cx
+                .background_executor()
+                .spawn(async move {
+                    (
+                        crate::modules::app_manager::AppManagerSnapshot::load_native(),
+                        crate::modules::data_manager::DataManagerSnapshot::load_native(),
+                        crate::modules::windows_care::WindowsCareSnapshot::load_native(),
+                        crate::modules::license_center::LicenseSnapshot::load_native(),
+                    )
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.app_manager = loaded.0;
+                view.data_manager = loaded.1;
+                view.windows_care = loaded.2;
+                view.license_center = loaded.3;
+                cx.notify();
+            });
+        })
+        .detach();
 
         cx.spawn(async move |this, cx| loop {
             cx.background_executor()
@@ -866,8 +960,6 @@ impl AppView {
         if self.tick_count.is_multiple_of(2) {
             self.resources.collect_sample();
         }
-        let now = Instant::now();
-        self.toasts.retain(|toast| !toast.expired(now));
     }
 
     fn theme(&self) -> Theme {
@@ -878,8 +970,35 @@ impl AppView {
             .with_opacity(self.settings.ui_opacity as f32 / 100.)
     }
 
+    /// Narrower than this, the expanded sidebar collapses to its icon rail.
+    const COMPACT_WIDTH: f32 = 1120.;
+
+    fn is_compact(&self) -> bool {
+        self.viewport_width > 0. && self.viewport_width < Self::COMPACT_WIDTH
+    }
+
+    fn content_padding(&self) -> f32 {
+        if self.viewport_width > 0. && self.viewport_width < 900. {
+            14.
+        } else if self.is_compact() {
+            18.
+        } else {
+            24.
+        }
+    }
+
+    /// Sidebar mode actually drawn at the current window width. An Expanded
+    /// sidebar falls back to the icon rail on compact windows.
+    fn visible_sidebar_mode(&self) -> SidebarMode {
+        match self.settings.sidebar_mode {
+            SidebarMode::Expanded if self.is_compact() => SidebarMode::Rail,
+            mode => mode,
+        }
+    }
+
     fn sync_input_theme(&mut self, cx: &mut Context<Self>) {
         let theme = self.theme();
+        crate::components::theme::sync_kit(&theme, cx);
         let placeholder = crate::i18n::t(self.settings.language, "search.placeholder");
         self.showcase_input
             .update(cx, |input, cx| input.set_theme(theme, cx));
@@ -924,14 +1043,7 @@ impl AppView {
     }
 
     fn push_toast(&mut self, kind: ToastKind, message: impl Into<SharedString>) {
-        let id = self.next_toast_id;
-        self.next_toast_id = self.next_toast_id.wrapping_add(1);
-        self.toasts.push(Toast {
-            id,
-            kind,
-            message: message.into(),
-            born: Instant::now(),
-        });
+        self.pending_notifications.push((kind, message.into()));
     }
 
     fn push_notification(&mut self, title: impl Into<String>, detail: impl Into<String>) {
@@ -995,6 +1107,7 @@ impl AppView {
     fn go_to(&mut self, screen: Screen, cx: &mut Context<Self>) {
         self.screen = screen;
         self.popover_open = false;
+        self.task_menu_pos = None;
         cx.notify();
     }
 
@@ -1028,18 +1141,14 @@ impl AppView {
         } else if self.slideover.is_some() {
             self.slideover = None;
             self.settings_snapshot = None;
+        } else if self.task_menu_pos.is_some() {
+            self.task_menu_pos = None;
         } else if self.popover_open {
             self.popover_open = false;
         } else {
             return;
         }
         window.focus(&self.focus_handle, cx);
-        cx.notify();
-    }
-
-    fn focus_download_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let handle = self.download_input.focus_handle(cx);
-        window.focus(&handle, cx);
         cx.notify();
     }
 
@@ -1056,109 +1165,14 @@ impl AppView {
         cx.notify();
     }
 
-    // ----- Downloads -----
-
-    fn submit_download(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let url = self.download_input.read(cx).content().to_string();
-        match self.downloads.enqueue(&url) {
-            Ok(id) => {
-                self.download_url_error = None;
-                self.download_input
-                    .update(cx, |input, cx| input.clear(window, cx));
-                self.push_toast(
-                    ToastKind::Success,
-                    format!(
-                        "{} #{id}.",
-                        crate::i18n::t(self.settings.language, "toast.queued_download")
-                    ),
-                );
-            }
-            Err(err) => {
-                self.download_url_error = Some(err.clone());
-                self.push_toast(ToastKind::Warning, err);
-            }
-        }
-        cx.notify();
-    }
-
-    fn queue_demo_downloads(&mut self, cx: &mut Context<Self>) {
-        let mut queued = 0;
-        for url in DEMO_DOWNLOAD_URLS {
-            if self.downloads.enqueue(url).is_ok() {
-                queued += 1;
-            }
-        }
-        self.push_toast(
-            ToastKind::Info,
-            format!(
-                "{}: {queued}.",
-                crate::i18n::t(self.settings.language, "toast.queued_demo_downloads")
-            ),
-        );
-        cx.notify();
-    }
-
-    fn downloads_action(
-        &mut self,
-        cx: &mut Context<Self>,
-        action: impl FnOnce(&mut crate::services::download::DownloadQueue) -> Result<(), String>,
-    ) {
-        match action(&mut self.downloads) {
-            Ok(()) => self.push_toast(
-                ToastKind::Info,
-                crate::i18n::t(self.settings.language, "toast.download_updated"),
-            ),
-            Err(err) => self.push_toast(ToastKind::Warning, err),
-        }
-        cx.notify();
-    }
-
-    fn open_clear_downloads_dialog(&mut self, cx: &mut Context<Self>) {
-        let clearable = self
-            .downloads
-            .jobs()
-            .iter()
-            .filter(|job| {
-                matches!(
-                    job.status,
-                    crate::services::download::DownloadStatus::Completed
-                        | crate::services::download::DownloadStatus::Canceled
-                )
-            })
-            .count();
-        let lang = self.settings.language;
-        if clearable == 0 {
-            self.push_toast(
-                ToastKind::Info,
-                crate::i18n::t(lang, "toast.no_clearable_downloads"),
-            );
-            cx.notify();
-            return;
-        }
-        self.dialog = Some(ActiveDialog {
-            kind: DialogKind::ClearDownloadsFinished,
-            spec: dialog::DialogSpec {
-                title: crate::i18n::t(lang, "dialog.clear_downloads.title").into(),
-                body: crate::i18n::t(lang, "dialog.clear_downloads.body")
-                    .replace("{count}", &clearable.to_string())
-                    .into(),
-                confirm_label: crate::i18n::t(lang, "common.clear").into(),
-                cancel_label: crate::i18n::t(lang, "common.cancel").into(),
-                destructive: false,
-            },
-            busy: false,
-            error: None,
-        });
-        cx.notify();
-    }
-
     // ----- Batch -----
 
     fn queue_demo_tasks(&mut self, cx: &mut Context<Self>) {
         let base = self.tasks.snapshot().len();
         let mut queued = 0;
-        for (offset, title) in DEMO_BATCH_TITLES.iter().enumerate() {
-            let title = format!("{} ({})", title, base + offset + 1);
+        let lang = self.settings.language;
+        for (offset, key) in DEMO_BATCH_TITLES.iter().enumerate() {
+            let title = format!("{} ({})", crate::i18n::t(lang, key), base + offset + 1);
             let work = move |_token: &crate::services::task::CancellationToken,
                              progress: &mut dyn FnMut(f32)| {
                 for step in 1..=20 {
@@ -1575,6 +1589,43 @@ impl AppView {
         cx.notify();
     }
 
+    fn open_confirm_dialog(
+        &mut self,
+        kind: DialogKind,
+        title_key: &'static str,
+        body: String,
+        confirm_key: &'static str,
+        destructive: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let lang = self.settings.language;
+        self.dialog = Some(ActiveDialog {
+            kind,
+            spec: dialog::DialogSpec {
+                title: crate::i18n::t(lang, title_key).into(),
+                body: body.into(),
+                confirm_label: crate::i18n::t(lang, confirm_key).into(),
+                cancel_label: crate::i18n::t(lang, "common.cancel").into(),
+                destructive,
+            },
+            busy: false,
+            error: None,
+        });
+        cx.notify();
+    }
+
+    fn open_cancel_task_dialog(&mut self, id: u64, cx: &mut Context<Self>) {
+        let lang = self.settings.language;
+        self.open_confirm_dialog(
+            DialogKind::CancelTask(id),
+            "dialog.cancel_task.title",
+            crate::i18n::t(lang, "dialog.cancel_task.body").to_string(),
+            "dialog.cancel_task.confirm",
+            true,
+            cx,
+        );
+    }
+
     fn confirm_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(dialog) = self.dialog.clone() else {
             return;
@@ -1626,16 +1677,6 @@ impl AppView {
                         .replace("{count}", &removed.to_string()),
                 );
             }
-            DialogKind::ClearDownloadsFinished => {
-                let lang = self.settings.language;
-                let removed = self.downloads.clear_finished();
-                self.dialog = None;
-                self.push_toast(
-                    ToastKind::Info,
-                    crate::i18n::t(lang, "toast.cleared_downloads")
-                        .replace("{count}", &removed.to_string()),
-                );
-            }
             DialogKind::InstallUpdate => match self.updates.confirm_install() {
                 Ok(()) => {
                     self.dialog = None;
@@ -1650,6 +1691,49 @@ impl AppView {
                     }
                 }
             },
+            DialogKind::CancelTask(id) => {
+                self.dialog = None;
+                self.task_cancel(id, cx);
+            }
+            DialogKind::CancelYtDlpJob(id) => {
+                self.dialog = None;
+                self.ytdlp.cancel_job(id);
+                cx.notify();
+            }
+            DialogKind::CancelAllYtDlp => {
+                self.dialog = None;
+                self.ytdlp.cancel_all();
+                cx.notify();
+            }
+            DialogKind::ClearYtDlpFinished => {
+                self.dialog = None;
+                self.ytdlp.clear_finished();
+                cx.notify();
+            }
+            DialogKind::ClearYtDlpHistory => {
+                self.dialog = None;
+                self.ytdlp.clear_history();
+                cx.notify();
+            }
+            DialogKind::InstallYtDlpTools => {
+                self.dialog = None;
+                self.ytdlp.trigger_self_update();
+                cx.notify();
+            }
+            DialogKind::DownloadFfmpeg => {
+                self.dialog = None;
+                self.ytdlp.trigger_ffmpeg_download();
+                cx.notify();
+            }
+            DialogKind::ClearNotifications => {
+                self.dialog = None;
+                self.clear_notifications();
+                cx.notify();
+            }
+            DialogKind::AccountLogout => {
+                self.dialog = None;
+                self.account_logout(window, cx);
+            }
             DialogKind::Demo | DialogKind::About => {
                 self.dialog = None;
             }
@@ -2063,7 +2147,7 @@ impl AppView {
         self.title_menu = None;
         match id {
             "minimize" => window.minimize_window(),
-            "maximize" => window.zoom_window(),
+            "maximize" => crate::components::titlebar::toggle_maximize(window),
             "close" => window.remove_window(),
             _ => {}
         }
@@ -2177,11 +2261,11 @@ impl AppView {
             "route:data-manager" => self.go_to(Screen::DataManager, cx),
             "route:windows-care" => self.go_to(Screen::WindowsCare, cx),
             "route:license-center" => self.go_to(Screen::LicenseCenter, cx),
-            "route:downloads" => self.go_to(Screen::Downloads, cx),
             "route:yt-dlp" => self.go_to(Screen::YtDlp, cx),
             "route:updates" => self.go_to(Screen::Updates, cx),
             "route:resources" => self.go_to(Screen::Resources, cx),
             "route:settings" => self.go_to(Screen::Settings, cx),
+            "route:components" => self.go_to(Screen::Components, cx),
             "terms" => self.open_terms_dialog(cx),
             "security" => self.open_security_dialog(cx),
             "about" => self.open_about_dialog(cx),
@@ -2255,12 +2339,11 @@ impl AppView {
                                 Screen::DataManager => "route:data-manager",
                                 Screen::WindowsCare => "route:windows-care",
                                 Screen::LicenseCenter => "route:license-center",
-                                Screen::Downloads => "route:downloads",
                                 Screen::YtDlp => "route:yt-dlp",
                                 Screen::Updates => "route:updates",
                                 Screen::Resources => "route:resources",
                                 Screen::Settings => "route:settings",
-                                Screen::Components => "route:overview",
+                                Screen::Components => "route:components",
                             };
                             palette_item(("palette-nav", index), label, id, &theme, cx)
                         }),
@@ -2426,7 +2509,18 @@ impl AppView {
 }
 
 impl Render for AppView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use gpui_kit::component::notification::Notification;
+        use gpui_kit::component::WindowExt as _;
+        for (kind, message) in std::mem::take(&mut self.pending_notifications) {
+            let note = match kind {
+                ToastKind::Info => Notification::info(message),
+                ToastKind::Success => Notification::success(message),
+                ToastKind::Warning => Notification::warning(message),
+                ToastKind::Danger => Notification::error(message),
+            };
+            window.push_notification(note, cx);
+        }
         let theme = self.theme();
 
         let mut root = div()
@@ -2444,9 +2538,6 @@ impl Render for AppView {
             .on_action(cx.listener(|this, _: &ShowOverview, _window, cx| {
                 this.go_to(Screen::Overview, cx);
             }))
-            .on_action(cx.listener(|this, _: &ShowDownloads, _window, cx| {
-                this.go_to(Screen::Downloads, cx);
-            }))
             .on_action(cx.listener(|this, _: &ShowUpdates, _window, cx| {
                 this.go_to(Screen::Updates, cx);
             }))
@@ -2461,11 +2552,6 @@ impl Render for AppView {
             }))
             .on_action(cx.listener(|this, _: &Refresh, _window, cx| {
                 this.refresh(cx);
-            }))
-            .on_action(cx.listener(|this, _: &FocusDownloadInput, window, cx| {
-                this.screen = Screen::Downloads;
-                this.popover_open = false;
-                this.focus_download_input(window, cx);
             }))
             .on_action(cx.listener(|this, _: &DismissOverlay, window, cx| {
                 this.close_top_overlay(window, cx);
@@ -2490,7 +2576,7 @@ impl Render for AppView {
                 self.window_maximized,
                 self.unread_notification_count(),
                 crate::i18n::t(self.settings.language, screen_i18n_key(self.screen)),
-                self.settings.sidebar_mode,
+                self.visible_sidebar_mode(),
                 self.close_hovered,
             ))
             .child(
@@ -2498,9 +2584,10 @@ impl Render for AppView {
                     .flex_1()
                     .min_h(px(0.))
                     .flex()
-                    .when(self.settings.sidebar_mode != SidebarMode::Hidden, |style| {
-                        style.child(self.sidebar(&theme, cx))
-                    })
+                    .when(
+                        self.visible_sidebar_mode() != SidebarMode::Hidden,
+                        |style| style.child(self.sidebar(&theme, cx)),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -2522,7 +2609,9 @@ impl Render for AppView {
                                             .overflow_y_scroll()
                                             .track_scroll(&content_scroll)
                                             .child(
-                                                div().p(px(24.)).child(self.content(&theme, cx)),
+                                                div()
+                                                    .p(px(self.content_padding()))
+                                                    .child(self.content(&theme, cx)),
                                             ),
                                     )
                                     .child(widgets::scrollbar_overlay(
@@ -2620,6 +2709,10 @@ impl Render for AppView {
                     crate::i18n::t(lang, "ytdlp.tools_title"),
                     crate::i18n::t(lang, "ytdlp.tools_subtitle"),
                 ),
+                SlideoverKind::YtDlpHistory => (
+                    crate::i18n::t(lang, "ytdlp.history_heading"),
+                    "Completed, failed and cancelled downloads",
+                ),
                 SlideoverKind::AppManagerConfig => (
                     crate::i18n::t(lang, "nav.app_manager"),
                     crate::i18n::t(lang, "module.settings_subtitle"),
@@ -2668,19 +2761,6 @@ impl Render for AppView {
             root = root.child(self.context_menu_overlay(&theme, position, cx));
         }
 
-        let weak = cx.weak_entity();
-        root = root.child(toast::stack(
-            &theme,
-            self.settings.language,
-            &self.toasts,
-            move |id, _window, cx| {
-                let _ = weak.update(cx, |this, cx| {
-                    this.toasts.retain(|toast| toast.id != id);
-                    cx.notify();
-                });
-            },
-        ));
-
         root
     }
 }
@@ -2712,7 +2792,7 @@ impl AppView {
 
     fn sidebar(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let lang = self.settings.language;
-        let rail = self.settings.sidebar_mode == SidebarMode::Rail;
+        let rail = self.visible_sidebar_mode() == SidebarMode::Rail;
         let open_popover = self.open_rail_group;
         let is_target_active = |target: NavTarget| match target {
             NavTarget::Screen(screen) => self.screen == screen,
@@ -2822,7 +2902,6 @@ impl AppView {
             Screen::DataManager => self.data_manager_screen(theme, cx).into_any_element(),
             Screen::WindowsCare => self.windows_care_screen(theme, cx).into_any_element(),
             Screen::LicenseCenter => self.license_center_screen(theme, cx).into_any_element(),
-            Screen::Downloads => self.downloads_screen(theme, cx).into_any_element(),
             Screen::YtDlp => self.ytdlp_screen(theme, cx).into_any_element(),
             Screen::Updates => self.updates_screen(theme, cx).into_any_element(),
             Screen::Resources => self.resources_screen(theme, cx).into_any_element(),
@@ -2838,6 +2917,8 @@ impl AppView {
         let lang = self.settings.language;
         let meta = crate::modules::module_meta(crate::modules::ModuleId::YtDlp);
         let snap = self.ytdlp.snapshot();
+        let format_menu_open = self.ytdlp_format_menu_open;
+        let current_threads = snap.max_threads.clamp(MIN_THREADS, MAX_THREADS);
 
         let tools_btn = widgets::icon_button(
             "ytdlp-open-tools",
@@ -2850,16 +2931,37 @@ impl AppView {
             cx.notify();
         }));
 
-        let refresh_btn = widgets::icon_button("ytdlp-refresh", Icon::RefreshCw, "Refresh", &theme)
-            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                this.ytdlp.refresh_binary();
-                cx.notify();
-            }));
+        let history_btn = widgets::icon_button(
+            "ytdlp-open-history",
+            Icon::Book,
+            format!(
+                "{} ({})",
+                crate::i18n::t(lang, "ytdlp.history_heading"),
+                snap.history.len()
+            ),
+            &theme,
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+            this.slideover = Some(SlideoverKind::YtDlpHistory);
+            cx.notify();
+        }));
+
+        let refresh_btn = widgets::icon_button(
+            "ytdlp-refresh",
+            Icon::RefreshCw,
+            crate::i18n::t(lang, "common.refresh"),
+            &theme,
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+            this.ytdlp.refresh_binary();
+            cx.notify();
+        }));
 
         let header_actions = div()
             .flex()
             .items_center()
             .gap(px(8.))
+            .child(history_btn)
             .child(tools_btn)
             .child(refresh_btn)
             .into_any_element();
@@ -2869,60 +2971,150 @@ impl AppView {
             .clone()
             .unwrap_or_else(|| crate::i18n::t(lang, "ytdlp.not_found").to_string());
 
-        let stat_tile = |label: SharedString, value: SharedString, accent: bool| {
-            widgets::card(&theme)
-                .flex()
-                .flex_col()
-                .gap(px(4.))
-                .p(px(12.))
-                .child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(theme.muted)
-                        .child(label),
-                )
-                .child(
-                    div()
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(if accent { theme.accent } else { theme.text })
-                        .child(value),
-                )
-                .into_any_element()
-        };
+        let parsed_preview = crate::modules::ytdlp::parse_urls(self.ytdlp_input.read(cx).content());
+        let single_url = (parsed_preview.len() == 1).then(|| parsed_preview[0].clone());
+        let needs_ffmpeg_warning = snap.format.requires_ffmpeg()
+            && snap.ffmpeg_path.is_none()
+            && snap.binary_path.is_some();
 
-        let tiles = vec![
-            stat_tile(
-                "yt-dlp".into(),
-                ver_text.into(),
-                snap.version.is_some(),
-            ),
-            stat_tile(
-                crate::i18n::t(lang, "ytdlp.queued").into(),
-                snap.queued_count.to_string().into(),
-                false,
-            ),
-            stat_tile(
-                crate::i18n::t(lang, "ytdlp.running").into(),
-                snap.running_count.to_string().into(),
-                snap.running_count > 0,
-            ),
-            stat_tile(
-                crate::i18n::t(lang, "ytdlp.completed").into(),
-                format!("{} / {} err", snap.completed_count, snap.failed_count).into(),
-                false,
-            ),
-        ];
+        // Compact Format Select floating popover (never pushes layout height)
+        let format_menu_scroll = self.ytdlp_format_menu_scroll.clone();
+        let format_select = div()
+            .id("ytdlp-format-select-wrapper")
+            .relative()
+            .child(
+                div()
+                    .id("ytdlp-format-select-trigger")
+                    .role(Role::Button)
+                    .cursor_pointer()
+                    .w(px(148.))
+                    .h(px(30.))
+                    .px(px(10.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .bg(theme.input_bg)
+                    .border_1()
+                    .border_color(if format_menu_open {
+                        theme.accent
+                    } else {
+                        theme.border
+                    })
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.text)
+                    .child(snap.format.label())
+                    .child(icon(Icon::ChevronDown, 12., theme.muted))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                        this.ytdlp_format_menu_open = !this.ytdlp_format_menu_open;
+                        cx.notify();
+                    })),
+            )
+            .when(format_menu_open, |el| {
+                let menu_list = div()
+                    .id("ytdlp-format-popover-scroll")
+                    .w(px(160.))
+                    .max_h(px(160.))
+                    .overflow_y_scroll()
+                    .track_scroll(&format_menu_scroll)
+                    .flex()
+                    .flex_col()
+                    .children(YtDlpFormat::ALL.iter().copied().map(|fmt| {
+                        let active = snap.format == fmt;
+                        div()
+                            .id(("ytdlp-fmt-opt", fmt as usize))
+                            .role(Role::Button)
+                            .cursor_pointer()
+                            .px(px(10.))
+                            .h(px(28.))
+                            .flex()
+                            .items_center()
+                            .bg(if active {
+                                theme.accent_bg()
+                            } else {
+                                theme.panel
+                            })
+                            .text_size(px(11.))
+                            .text_color(if active { theme.accent } else { theme.text })
+                            .hover(move |s| s.bg(theme.surface_hover))
+                            .child(fmt.label())
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                this.ytdlp.set_format(fmt);
+                                this.ytdlp_format_menu_open = false;
+                                cx.notify();
+                            }))
+                    }));
+                let floating = div()
+                    .relative()
+                    .bg(theme.panel)
+                    .border_1()
+                    .border_color(theme.border_strong)
+                    .shadow_lg()
+                    .on_mouse_down_out(cx.listener(|this, _, _window, cx| {
+                        if this.ytdlp_format_menu_open {
+                            this.ytdlp_format_menu_open = false;
+                            cx.notify();
+                        }
+                    }))
+                    .child(menu_list)
+                    .child(widgets::scrollbar_overlay(
+                        "ytdlp-format-popover-scrollbar",
+                        format_menu_scroll,
+                        theme,
+                    ));
+                el.child(deferred(
+                    anchored()
+                        .anchor(Anchor::TopLeft)
+                        .offset(point(px(0.), px(4.)))
+                        .snap_to_window_with_margin(px(8.))
+                        .child(floating),
+                ))
+            });
+
+        // Visual 1–10 Thread Slider
+        let thread_slider = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(theme.muted)
+                    .child(format!("Threads {current_threads}/{MAX_THREADS}")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .children((MIN_THREADS..=MAX_THREADS).map(|n| {
+                        let filled = n <= current_threads;
+                        div()
+                            .id(("ytdlp-thread-step", n))
+                            .role(Role::Button)
+                            .cursor_pointer()
+                            .w(px(12.))
+                            .h(px(10.))
+                            .bg(if filled {
+                                theme.accent
+                            } else {
+                                theme.surface_hover
+                            })
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                this.ytdlp.set_max_threads(n);
+                                cx.notify();
+                            }))
+                    })),
+            );
 
         let add_btn = div()
             .id("ytdlp-add-batch")
             .role(Role::Button)
             .cursor_pointer()
             .px(px(12.))
-            .h(px(32.))
+            .h(px(30.))
             .flex()
             .items_center()
-            .rounded(theme.r(6.))
             .bg(theme.accent)
             .text_color(theme.on_accent)
             .text_size(px(12.))
@@ -2936,7 +3128,7 @@ impl AppView {
                             .update(cx, |input, cx| input.clear(window, cx));
                         this.push_toast(
                             ToastKind::Success,
-                            format!("Queued {count} yt-dlp download(s)"),
+                            format!("Queued {count} download(s)"),
                         );
                     }
                     Err(err) => {
@@ -2951,13 +3143,12 @@ impl AppView {
             .role(Role::Button)
             .cursor_pointer()
             .px(px(10.))
-            .h(px(32.))
+            .h(px(30.))
             .flex()
             .items_center()
-            .rounded(theme.r(6.))
             .bg(theme.surface_hover)
             .text_color(theme.text)
-            .text_size(px(12.))
+            .text_size(px(11.))
             .font_weight(FontWeight::MEDIUM)
             .child(crate::i18n::t(lang, "ytdlp.paste_batch"))
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -2966,7 +3157,7 @@ impl AppView {
                     let merged = if current.trim().is_empty() {
                         clip
                     } else {
-                        format!("{current} {clip}")
+                        format!("{current}\n{clip}")
                     };
                     this.ytdlp_input
                         .update(cx, |input, cx| input.set_content(&merged, window, cx));
@@ -2974,212 +3165,21 @@ impl AppView {
                 }
             }));
 
-        let input_row = div()
-            .w_full()
+        // Main Left Column
+        let mut left_col = div()
+            .flex_1()
+            .min_w(px(0.))
             .flex()
             .flex_col()
-            .gap(px(8.))
-            .child(self.ytdlp_input.clone())
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap(px(8.))
-                    .child(paste_btn)
-                    .child(add_btn),
-            );
-
-        let parsed_preview = crate::modules::ytdlp::parse_urls(self.ytdlp_input.read(cx).content());
-        let single_url = (parsed_preview.len() == 1).then(|| parsed_preview[0].clone());
-        let needs_ffmpeg_warning =
-            snap.format.requires_ffmpeg() && snap.ffmpeg_path.is_none() && snap.binary_path.is_some();
-
-        let format_row = div()
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .children(YtDlpFormat::ALL.iter().copied().map(|fmt| {
-                let active = snap.format == fmt;
-                div()
-                    .id(("ytdlp-fmt", fmt as usize))
-                    .role(Role::Button)
-                    .cursor_pointer()
-                    .px(px(10.))
-                    .h(px(26.))
-                    .flex()
-                    .items_center()
-                    .rounded(theme.r(6.))
-                    .bg(if active {
-                        theme.accent_bg()
-                    } else {
-                        theme.surface
-                    })
-                    .text_size(px(11.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(if active { theme.accent } else { theme.muted })
-                    .child(fmt.label())
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                        this.ytdlp.set_format(fmt);
-                        cx.notify();
-                    }))
-            }));
-
-        let current_threads = snap.max_threads;
-        let thread_controls = div()
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(theme.muted)
-                    .child(crate::i18n::t(lang, "ytdlp.threads")),
-            )
-            .child(
-                div()
-                    .id("ytdlp-thread-dec")
-                    .role(Role::Button)
-                    .cursor_pointer()
-                    .px(px(8.))
-                    .h(px(24.))
-                    .flex()
-                    .items_center()
-                    .bg(theme.surface_hover)
-                    .text_size(px(12.))
-                    .text_color(theme.text)
-                    .child("-")
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                        this.ytdlp
-                            .set_max_threads(current_threads.saturating_sub(1).max(MIN_THREADS));
-                        cx.notify();
-                    })),
-            )
-            .child(
-                div()
-                    .w(px(24.))
-                    .flex()
-                    .justify_center()
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.accent)
-                    .child(current_threads.to_string()),
-            )
-            .child(
-                div()
-                    .id("ytdlp-thread-inc")
-                    .role(Role::Button)
-                    .cursor_pointer()
-                    .px(px(8.))
-                    .h(px(24.))
-                    .flex()
-                    .items_center()
-                    .bg(theme.surface_hover)
-                    .text_size(px(12.))
-                    .text_color(theme.text)
-                    .child("+")
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                        this.ytdlp
-                            .set_max_threads((current_threads + 1).min(MAX_THREADS));
-                        cx.notify();
-                    })),
-            );
-
-        let batch_actions = div()
-            .flex()
-            .items_center()
-            .justify_between()
             .gap(px(12.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .child(format_row)
-                    .child(thread_controls),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .child(
-                        div()
-                            .id("ytdlp-retry-failed")
-                            .role(Role::Button)
-                            .cursor_pointer()
-                            .px(px(8.))
-                            .h(px(24.))
-                            .flex()
-                            .items_center()
-                            .bg(theme.surface_hover)
-                            .text_size(px(11.))
-                            .text_color(theme.text)
-                            .child(crate::i18n::t(lang, "ytdlp.retry_failed"))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                                this.ytdlp.retry_failed();
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        div()
-                            .id("ytdlp-cancel-all")
-                            .role(Role::Button)
-                            .cursor_pointer()
-                            .px(px(8.))
-                            .h(px(24.))
-                            .flex()
-                            .items_center()
-                            .bg(theme.surface_hover)
-                            .text_size(px(11.))
-                            .text_color(theme.warning)
-                            .child(crate::i18n::t(lang, "ytdlp.cancel_all"))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                                this.ytdlp.cancel_all();
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        div()
-                            .id("ytdlp-clear-done")
-                            .role(Role::Button)
-                            .cursor_pointer()
-                            .px(px(8.))
-                            .h(px(24.))
-                            .flex()
-                            .items_center()
-                            .bg(theme.surface_hover)
-                            .text_size(px(11.))
-                            .text_color(theme.muted)
-                            .child(crate::i18n::t(lang, "ytdlp.clear_finished"))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                                this.ytdlp.clear_finished();
-                                cx.notify();
-                            })),
-                    ),
-            );
-
-        let mut root = div()
-            .flex()
-            .flex_col()
-            .gap(px(14.))
-            .p(px(20.))
-            .child(crate::components::page_header::render(
-                crate::i18n::t(lang, meta.nav_i18n_key),
-                Some(crate::i18n::t(lang, meta.description_i18n_key).into()),
-                &theme,
-                Some(header_actions),
-            ))
-            .child(crate::components::bento_grid::render(4, tiles))
             .when(snap.binary_path.is_none(), |el| {
                 el.child(
                     widgets::card(&theme)
-                        .flex()
+                        .flex_row()
                         .items_center()
                         .justify_between()
                         .gap(px(12.))
-                        .p(px(12.))
+                        .p(px(10.))
                         .child(
                             div()
                                 .min_w(px(0.))
@@ -3216,24 +3216,50 @@ impl AppView {
                     .flex()
                     .flex_col()
                     .gap(px(10.))
-                    .p(px(14.))
-                    .child(input_row)
+                    .p(px(12.))
+                    .child(self.ytdlp_input.clone())
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_wrap()
+                            .items_start()
+                            .justify_between()
+                            .gap(px(10.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_start()
+                                    .gap(px(12.))
+                                    .child(format_select)
+                                    .child(div().pt(px(8.)).child(thread_slider)),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .child(paste_btn)
+                                    .child(add_btn),
+                            ),
+                    )
                     .when(!parsed_preview.is_empty(), |card| {
                         let count = parsed_preview.len();
                         let preview_scroll = self.ytdlp_preview_scroll.clone();
                         let mut lines = div()
                             .id("ytdlp-url-preview-scroll")
                             .w_full()
-                            .max_h(px(140.))
+                            .max_h(px(120.))
                             .overflow_y_scroll()
                             .track_scroll(&preview_scroll)
                             .bg(theme.input_bg)
                             .pl(px(8.))
                             .pr(px(14.))
-                            .py(px(8.))
+                            .py(px(6.))
                             .flex()
                             .flex_col()
-                            .gap(px(4.));
+                            .gap(px(3.));
                         for (idx, url) in parsed_preview.iter().enumerate() {
                             lines = lines.child(
                                 div()
@@ -3257,17 +3283,13 @@ impl AppView {
                                                 .replace("{}", &count.to_string()),
                                         ),
                                 )
-                                .child(
-                                    div()
-                                        .relative()
-                                        .w_full()
-                                        .child(lines)
-                                        .child(widgets::scrollbar_overlay(
-                                            "ytdlp-preview-scrollbar",
-                                            preview_scroll,
-                                            theme,
-                                        )),
-                                ),
+                                .child(div().relative().w_full().child(lines).child(
+                                    widgets::scrollbar_overlay(
+                                        "ytdlp-preview-scrollbar",
+                                        preview_scroll,
+                                        theme,
+                                    ),
+                                )),
                         )
                     })
                     .when(needs_ffmpeg_warning, |card| {
@@ -3322,9 +3344,8 @@ impl AppView {
                                                 .child(crate::i18n::t(lang, "ytdlp.probe_formats"))
                                                 .on_click(cx.listener(
                                                     move |this, _: &ClickEvent, _window, cx| {
-                                                        this.ytdlp.probe_single_url_formats(
-                                                            &url_for_btn,
-                                                        );
+                                                        this.ytdlp
+                                                            .probe_single_url_formats(&url_for_btn);
                                                         cx.notify();
                                                     },
                                                 )),
@@ -3342,7 +3363,7 @@ impl AppView {
                                     let mut fmt_list = div()
                                         .id("ytdlp-probed-formats-list")
                                         .w_full()
-                                        .max_h(px(140.))
+                                        .max_h(px(130.))
                                         .overflow_y_scroll()
                                         .flex()
                                         .flex_col()
@@ -3382,16 +3403,10 @@ impl AppView {
                                     el.child(fmt_list)
                                 }),
                         )
-                    })
-                    .child(batch_actions)
-                    .child(
-                        div()
-                            .text_size(px(10.))
-                            .text_color(theme.muted)
-                            .child(format!("Output: {}", snap.output_dir.display())),
-                    ),
+                    }),
             );
 
+        // Batch Queue in left column
         let mut queue_section = div().flex().flex_col().gap(px(8.)).child(
             div()
                 .text_size(px(12.))
@@ -3412,7 +3427,7 @@ impl AppView {
             let mut queue_list = div()
                 .id("ytdlp-queue-scroll")
                 .w_full()
-                .max_h(px(320.))
+                .max_h(px(360.))
                 .overflow_y_scroll()
                 .track_scroll(&queue_scroll)
                 .pr(px(10.))
@@ -3422,171 +3437,632 @@ impl AppView {
             for job in &snap.jobs {
                 let job_id = job.id;
                 let display_title = job.title.as_deref().unwrap_or(&job.url);
-                let (status_label, status_color, pct) = match &job.status {
-                    JobStatus::Queued => ("Queued".to_string(), theme.muted, 0.0),
+                let is_completed = matches!(job.status, JobStatus::Completed);
+                let is_active = matches!(job.status, JobStatus::Queued | JobStatus::Running { .. });
+                let file_for_play = job.output_file.clone();
+                let file_for_dir = job.output_file.clone();
+                let out_dir_fallback = job.output_dir.clone();
+
+                let (status_icon, status_label, status_color, pct) = match &job.status {
+                    JobStatus::Queued => (
+                        Icon::Download,
+                        crate::i18n::t(lang, "task.status.queued").to_string(),
+                        theme.muted,
+                        0.0,
+                    ),
                     JobStatus::Running {
                         progress_pct,
                         speed,
                         eta,
                     } => (
-                        format!("{progress_pct:.1}% · {speed} · ETA {eta}"),
+                        Icon::RefreshCw,
+                        format!(
+                            "{progress_pct:.1}% · {speed} · {}",
+                            crate::i18n::t(lang, "ytdlp.eta").replace("{eta}", eta)
+                        ),
                         theme.accent,
                         *progress_pct,
                     ),
-                    JobStatus::Completed => ("Completed".to_string(), theme.success, 100.0),
+                    JobStatus::Completed => (
+                        Icon::CircleCheck,
+                        crate::i18n::t(lang, "task.status.completed").to_string(),
+                        theme.success,
+                        100.0,
+                    ),
                     JobStatus::Failed { error } => (
+                        Icon::CircleX,
                         widgets::truncate(error, 48),
                         theme.danger,
                         0.0,
                     ),
-                    JobStatus::Cancelled => ("Cancelled".to_string(), theme.muted, 0.0),
+                    JobStatus::Cancelled => (
+                        Icon::Square,
+                        crate::i18n::t(lang, "task.status.cancelled").to_string(),
+                        theme.muted,
+                        0.0,
+                    ),
                 };
+
                 queue_list = queue_list.child(
                     widgets::card(&theme)
                         .flex()
                         .flex_col()
                         .gap(px(6.))
-                        .p(px(12.))
+                        .p(px(10.))
                         .child(
                             div()
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .gap(px(12.))
+                                .gap(px(10.))
                                 .child(
                                     div()
                                         .flex()
-                                        .flex_col()
-                                        .gap(px(2.))
+                                        .items_center()
+                                        .gap(px(8.))
                                         .min_w(px(0.))
+                                        .flex_1()
+                                        .child(icon(status_icon, 14., status_color))
                                         .child(
                                             div()
-                                                .text_size(px(12.))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(theme.text)
-                                                .child(widgets::truncate(display_title, 72)),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(10.))
-                                                .text_color(theme.muted)
-                                                .child(format!(
-                                                    "#{} · {} · {}",
-                                                    job.id,
-                                                    job.format.label(),
-                                                    status_label
-                                                )),
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(2.))
+                                                .min_w(px(0.))
+                                                .flex_1()
+                                                .child(
+                                                    div()
+                                                        .text_size(px(12.))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(theme.text)
+                                                        .child(widgets::truncate(display_title, 66)),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(10.))
+                                                        .text_color(status_color)
+                                                        .child(format!(
+                                                            "#{} · {} · {}",
+                                                            job.id,
+                                                            job.format.label(),
+                                                            status_label
+                                                        )),
+                                                ),
                                         ),
                                 )
                                 .child(
                                     div()
-                                        .id(("ytdlp-cancel-job", job_id))
-                                        .role(Role::Button)
-                                        .cursor_pointer()
-                                        .text_size(px(11.))
-                                        .text_color(status_color)
-                                        .child(if matches!(
-                                            job.status,
-                                            JobStatus::Queued | JobStatus::Running { .. }
-                                        ) {
-                                            "Cancel"
-                                        } else {
-                                            ""
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.))
+                                        .when(is_completed, |el| {
+                                            el.child(
+                                                div()
+                                                    .id(("ytdlp-play-job", job_id))
+                                                    .role(Role::Button)
+                                                    .cursor_pointer()
+                                                    .px(px(8.))
+                                                    .h(px(22.))
+                                                    .flex()
+                                                    .items_center()
+                                                    .bg(theme.accent_bg())
+                                                    .text_size(px(10.))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(theme.accent)
+                                                    .child("Play")
+                                                    .on_click(move |_, _, _| {
+                                                        if let Some(fp) = &file_for_play {
+                                                            crate::modules::ytdlp::open_with_os(fp);
+                                                        } else {
+                                                            crate::modules::ytdlp::open_with_os(
+                                                                &out_dir_fallback,
+                                                            );
+                                                        }
+                                                    }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id(("ytdlp-dir-job", job_id))
+                                                    .role(Role::Button)
+                                                    .cursor_pointer()
+                                                    .px(px(8.))
+                                                    .h(px(22.))
+                                                    .flex()
+                                                    .items_center()
+                                                    .bg(theme.surface_hover)
+                                                    .text_size(px(10.))
+                                                    .text_color(theme.text)
+                                                    .child("Folder")
+                                                    .on_click({
+                                                        let fallback = job.output_dir.clone();
+                                                        move |_, _, _| {
+                                                            crate::modules::ytdlp::reveal_in_folder(
+                                                                file_for_dir.as_deref(),
+                                                                &fallback,
+                                                            );
+                                                        }
+                                                    }),
+                                            )
                                         })
-                                        .on_click(cx.listener(
-                                            move |this, _: &ClickEvent, _window, cx| {
-                                                this.ytdlp.cancel_job(job_id);
-                                                cx.notify();
-                                            },
-                                        )),
+                                        .when(is_active, |el| {
+                                            el.child(
+                                                div()
+                                                    .id(("ytdlp-cancel-job", job_id))
+                                                    .role(Role::Button)
+                                                    .cursor_pointer()
+                                                    .px(px(8.))
+                                                    .h(px(22.))
+                                                    .flex()
+                                                    .items_center()
+                                                    .bg(theme.surface_hover)
+                                                    .text_size(px(10.))
+                                                    .text_color(status_color)
+                                                    .child(crate::i18n::t(lang, "common.cancel"))
+                                                    .on_click(cx.listener(
+                                                        move |this, _: &ClickEvent, _window, cx| {
+                                                            let lang = this.settings.language;
+                                                            this.open_confirm_dialog(
+                                                                DialogKind::CancelYtDlpJob(job_id),
+                                                                "dialog.cancel_ytdlp.title",
+                                                                crate::i18n::t(
+                                                                    lang,
+                                                                    "dialog.cancel_ytdlp.body",
+                                                                )
+                                                                .to_string(),
+                                                                "dialog.cancel_ytdlp.confirm",
+                                                                true,
+                                                                cx,
+                                                            );
+                                                        },
+                                                    )),
+                                            )
+                                        }),
                                 ),
                         )
                         .child(
-                            div()
-                                .w_full()
-                                .h(px(3.))
-                                .bg(theme.surface_hover)
-                                .child(
-                                    div()
-                                        .h_full()
-                                        .w(relative((pct / 100.0).clamp(0.0, 1.0)))
-                                        .bg(status_color),
-                                ),
+                            div().w_full().h(px(3.)).bg(theme.surface_hover).child(
+                                div()
+                                    .h_full()
+                                    .w(relative((pct / 100.0).clamp(0.0, 1.0)))
+                                    .bg(status_color),
+                            ),
                         ),
                 );
             }
-            queue_section = queue_section.child(
-                div()
-                    .relative()
-                    .w_full()
-                    .child(queue_list)
-                    .child(widgets::scrollbar_overlay(
-                        "ytdlp-queue-scrollbar",
-                        queue_scroll,
-                        theme,
-                    )),
-            );
+            queue_section = queue_section.child(div().relative().w_full().child(queue_list).child(
+                widgets::scrollbar_overlay("ytdlp-queue-scrollbar", queue_scroll, theme),
+            ));
         }
-        root = root.child(queue_section);
+        left_col = left_col.child(queue_section);
 
-        if !snap.history.is_empty() {
-            let mut hist = div().flex().flex_col().gap(px(6.)).child(
-                div()
+        // Compact Right Actions Column
+        let out_dir_open = snap.output_dir.clone();
+        let right_col = div()
+            .w(px(210.))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(
+                widgets::card(&theme)
                     .flex()
-                    .items_center()
-                    .justify_between()
+                    .flex_col()
+                    .gap(px(6.))
+                    .p(px(12.))
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(px(11.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.text)
-                            .child(crate::i18n::t(lang, "ytdlp.history_heading")),
+                            .child("Status"),
                     )
                     .child(
                         div()
-                            .id("ytdlp-clear-history")
+                            .flex()
+                            .justify_between()
+                            .text_size(px(11.))
+                            .child(div().text_color(theme.muted).child("yt-dlp"))
+                            .child(
+                                div()
+                                    .text_color(if snap.version.is_some() {
+                                        theme.accent
+                                    } else {
+                                        theme.warning
+                                    })
+                                    .child(widgets::truncate(&ver_text, 16)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_between()
+                            .text_size(px(11.))
+                            .child(
+                                div()
+                                    .text_color(theme.muted)
+                                    .child(crate::i18n::t(lang, "ytdlp.queued")),
+                            )
+                            .child(div().text_color(theme.text).child(snap.queued_count.to_string())),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_between()
+                            .text_size(px(11.))
+                            .child(
+                                div()
+                                    .text_color(theme.muted)
+                                    .child(crate::i18n::t(lang, "ytdlp.running")),
+                            )
+                            .child(
+                                div()
+                                    .text_color(if snap.running_count > 0 {
+                                        theme.accent
+                                    } else {
+                                        theme.text
+                                    })
+                                    .child(snap.running_count.to_string()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_between()
+                            .text_size(px(11.))
+                            .child(
+                                div()
+                                    .text_color(theme.muted)
+                                    .child(crate::i18n::t(lang, "ytdlp.completed")),
+                            )
+                            .child(
+                                div()
+                                    .text_color(theme.success)
+                                    .child(format!("{} / {} err", snap.completed_count, snap.failed_count)),
+                            ),
+                    ),
+            )
+            .child(
+                widgets::card(&theme)
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .p(px(12.))
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.text)
+                            .child("Actions"),
+                    )
+                    .child(
+                        div()
+                            .id("ytdlp-retry-failed")
                             .role(Role::Button)
                             .cursor_pointer()
+                            .w_full()
+                            .px(px(10.))
+                            .h(px(28.))
+                            .flex()
+                            .items_center()
+                            .bg(theme.surface_hover)
+                            .text_size(px(11.))
+                            .text_color(theme.text)
+                            .child(crate::i18n::t(lang, "ytdlp.retry_failed"))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                this.ytdlp.retry_failed();
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("ytdlp-cancel-all")
+                            .role(Role::Button)
+                            .cursor_pointer()
+                            .w_full()
+                            .px(px(10.))
+                            .h(px(28.))
+                            .flex()
+                            .items_center()
+                            .bg(theme.surface_hover)
+                            .text_size(px(11.))
+                            .text_color(theme.warning)
+                            .child(crate::i18n::t(lang, "ytdlp.cancel_all"))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                let lang = this.settings.language;
+                                this.open_confirm_dialog(
+                                    DialogKind::CancelAllYtDlp,
+                                    "dialog.cancel_all_ytdlp.title",
+                                    crate::i18n::t(lang, "dialog.cancel_all_ytdlp.body")
+                                        .to_string(),
+                                    "dialog.cancel_task.confirm",
+                                    true,
+                                    cx,
+                                );
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("ytdlp-clear-done")
+                            .role(Role::Button)
+                            .cursor_pointer()
+                            .w_full()
+                            .px(px(10.))
+                            .h(px(28.))
+                            .flex()
+                            .items_center()
+                            .bg(theme.surface_hover)
                             .text_size(px(11.))
                             .text_color(theme.muted)
+                            .child(crate::i18n::t(lang, "ytdlp.clear_finished"))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                let lang = this.settings.language;
+                                this.open_confirm_dialog(
+                                    DialogKind::ClearYtDlpFinished,
+                                    "dialog.clear_ytdlp.title",
+                                    crate::i18n::t(lang, "dialog.clear_ytdlp.body").to_string(),
+                                    "dialog.clear_ytdlp.confirm",
+                                    false,
+                                    cx,
+                                );
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("ytdlp-open-output-dir")
+                            .role(Role::Button)
+                            .cursor_pointer()
+                            .w_full()
+                            .px(px(10.))
+                            .h(px(28.))
+                            .flex()
+                            .items_center()
+                            .bg(theme.surface_hover)
+                            .text_size(px(11.))
+                            .text_color(theme.accent)
+                            .child("Open output folder")
+                            .on_click(move |_, _, _| {
+                                crate::modules::ytdlp::open_with_os(&out_dir_open);
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("ytdlp-quick-change-output")
+                            .role(Role::Button)
+                            .cursor_pointer()
+                            .w_full()
+                            .px(px(10.))
+                            .h(px(28.))
+                            .flex()
+                            .items_center()
+                            .bg(theme.surface_hover)
+                            .text_size(px(11.))
+                            .text_color(theme.text)
+                            .child(crate::i18n::t(lang, "ytdlp.choose_folder"))
+                            .on_click(cx.listener(|_this, _: &ClickEvent, _window, cx| {
+                                let options = PathPromptOptions {
+                                    files: false,
+                                    directories: true,
+                                    multiple: false,
+                                    prompt: Some("Select output folder".into()),
+                                };
+                                let rx = cx.prompt_for_paths(options);
+                                cx.spawn(async move |this, cx| {
+                                    if let Ok(Ok(Some(selected))) = rx.await {
+                                        if let Some(dir) = selected.into_iter().next() {
+                                            let _ = this.update(cx, |this, cx| {
+                                                this.ytdlp.set_output_dir(dir);
+                                                cx.notify();
+                                            });
+                                        }
+                                    }
+                                })
+                                .detach();
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(10.))
+                    .text_color(theme.muted)
+                    .child(format!("Output:\n{}", snap.output_dir.display())),
+            );
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(14.))
+            .child(crate::components::page_header::render(
+                crate::i18n::t(lang, meta.nav_i18n_key),
+                Some(crate::i18n::t(lang, meta.description_i18n_key).into()),
+                &theme,
+                Some(header_actions),
+            ))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_start()
+                    .gap(px(14.))
+                    .child(left_col)
+                    .child(right_col),
+            )
+    }
+
+    fn ytdlp_history_slideover_body(
+        &mut self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use crate::modules::ytdlp::JobStatus;
+        let theme = *theme;
+        let lang = self.settings.language;
+        let snap = self.ytdlp.snapshot();
+
+        if snap.history.is_empty() {
+            return crate::components::empty_state::view(
+                Icon::Book,
+                crate::i18n::t(lang, "ytdlp.history_heading"),
+                "No completed downloads yet.",
+                None,
+                &theme,
+            )
+            .into_any_element();
+        }
+
+        let mut list = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .child(
+                        div()
+                            .id("ytdlp-slide-clear-history")
+                            .role(Role::Button)
+                            .cursor_pointer()
+                            .px(px(8.))
+                            .h(px(24.))
+                            .flex()
+                            .items_center()
+                            .bg(theme.surface_hover)
+                            .text_size(px(11.))
+                            .text_color(theme.danger)
                             .child(crate::i18n::t(lang, "ytdlp.clear_history"))
                             .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                                this.ytdlp.clear_history();
-                                cx.notify();
+                                let lang = this.settings.language;
+                                this.open_confirm_dialog(
+                                    DialogKind::ClearYtDlpHistory,
+                                    "dialog.clear_ytdlp_history.title",
+                                    crate::i18n::t(lang, "dialog.clear_ytdlp_history.body")
+                                        .to_string(),
+                                    "common.clear",
+                                    true,
+                                    cx,
+                                );
                             })),
                     ),
             );
-            for item in snap.history.iter().take(10) {
-                let label = item.title.as_deref().unwrap_or(&item.url);
-                let color = match item.status {
-                    JobStatus::Completed => theme.success,
-                    JobStatus::Failed { .. } => theme.danger,
-                    _ => theme.muted,
-                };
-                hist = hist.child(
-                    widgets::card(&theme)
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .p(px(10.))
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(theme.text)
-                                .child(widgets::truncate(label, 72)),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(10.))
-                                .text_color(color)
-                                .child(item.format.label()),
-                        ),
-                );
-            }
-            root = root.child(hist);
+
+        for (idx, item) in snap.history.iter().take(50).enumerate() {
+            let label = item.title.as_deref().unwrap_or(&item.url);
+            let is_completed = matches!(item.status, JobStatus::Completed);
+            let (status_icon, color, status_text) = match &item.status {
+                JobStatus::Completed => (
+                    Icon::CircleCheck,
+                    theme.success,
+                    crate::i18n::t(lang, "task.status.completed").to_string(),
+                ),
+                JobStatus::Failed { error } => (
+                    Icon::CircleX,
+                    theme.danger,
+                    widgets::truncate(error, 42),
+                ),
+                JobStatus::Cancelled => (
+                    Icon::Square,
+                    theme.muted,
+                    crate::i18n::t(lang, "task.status.cancelled").to_string(),
+                ),
+                _ => (Icon::Download, theme.muted, String::new()),
+            };
+            let file_for_play = item.output_file.clone();
+            let file_for_dir = item.output_file.clone();
+            let fallback = item.output_dir.clone();
+
+            list = list.child(
+                widgets::card(&theme)
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .p(px(10.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(icon(status_icon, 14., color))
+                            .child(
+                                div()
+                                    .min_w(px(0.))
+                                    .flex_1()
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.text)
+                                    .child(widgets::truncate(label, 48)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(10.))
+                                    .text_color(color)
+                                    .child(format!("{} · {}", item.format.label(), status_text)),
+                            )
+                            .when(is_completed, |el| {
+                                el.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.))
+                                        .child(
+                                            div()
+                                                .id(("ytdlp-hist-play", idx))
+                                                .role(Role::Button)
+                                                .cursor_pointer()
+                                                .px(px(8.))
+                                                .h(px(22.))
+                                                .flex()
+                                                .items_center()
+                                                .bg(theme.accent_bg())
+                                                .text_size(px(10.))
+                                                .text_color(theme.accent)
+                                                .child("Play")
+                                                .on_click(move |_, _, _| {
+                                                    if let Some(fp) = &file_for_play {
+                                                        crate::modules::ytdlp::open_with_os(fp);
+                                                    } else {
+                                                        crate::modules::ytdlp::open_with_os(
+                                                            &fallback,
+                                                        );
+                                                    }
+                                                }),
+                                        )
+                                        .child(
+                                            div()
+                                                .id(("ytdlp-hist-dir", idx))
+                                                .role(Role::Button)
+                                                .cursor_pointer()
+                                                .px(px(8.))
+                                                .h(px(22.))
+                                                .flex()
+                                                .items_center()
+                                                .bg(theme.surface_hover)
+                                                .text_size(px(10.))
+                                                .text_color(theme.text)
+                                                .child("Folder")
+                                                .on_click({
+                                                    let fb = item.output_dir.clone();
+                                                    move |_, _, _| {
+                                                        crate::modules::ytdlp::reveal_in_folder(
+                                                            file_for_dir.as_deref(),
+                                                            &fb,
+                                                        );
+                                                    }
+                                                }),
+                                        ),
+                                )
+                            }),
+                    ),
+            );
         }
 
-        root
+        list.into_any_element()
     }
 
     fn app_manager_screen(&mut self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
@@ -3606,13 +4082,18 @@ impl AppView {
             cx.notify();
         }));
 
-        let refresh_btn = widgets::icon_button("app-mgr-refresh", Icon::RefreshCw, "Refresh", &theme)
-            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                let prev_doctor = this.app_manager.doctor.take();
-                this.app_manager = crate::modules::app_manager::AppManagerSnapshot::load_native();
-                this.app_manager.doctor = prev_doctor;
-                cx.notify();
-            }));
+        let refresh_btn = widgets::icon_button(
+            "app-mgr-refresh",
+            Icon::RefreshCw,
+            crate::i18n::t(lang, "common.refresh"),
+            &theme,
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+            let prev_doctor = this.app_manager.doctor.take();
+            this.app_manager = crate::modules::app_manager::AppManagerSnapshot::load_native();
+            this.app_manager.doctor = prev_doctor;
+            cx.notify();
+        }));
 
         let config_btn = widgets::icon_button(
             "app-mgr-config",
@@ -3687,7 +4168,6 @@ impl AppView {
             .flex()
             .flex_col()
             .gap(px(16.))
-            .p(px(20.))
             .child(crate::components::page_header::render(
                 crate::i18n::t(lang, meta.nav_i18n_key),
                 Some(crate::i18n::t(lang, meta.description_i18n_key).into()),
@@ -3712,9 +4192,10 @@ impl AppView {
                     )
                     .child(
                         div()
+                            .min_w(px(0.))
                             .text_size(px(11.))
                             .text_color(theme.muted)
-                            .child(err.clone()),
+                            .child(widgets::truncate(err, 100)),
                     ),
             );
         }
@@ -3732,7 +4213,7 @@ impl AppView {
             for app in &snap.apps {
                 list = list.child(
                     widgets::card(&theme)
-                        .flex()
+                        .flex_row()
                         .items_center()
                         .justify_between()
                         .gap(px(12.))
@@ -3868,7 +4349,7 @@ impl AppView {
                 };
                 section = section.child(
                     widgets::card(&theme)
-                        .flex()
+                        .flex_row()
                         .items_center()
                         .justify_between()
                         .gap(px(12.))
@@ -3898,7 +4379,9 @@ impl AppView {
                                 .text_size(px(11.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(color)
-                                .child(crate::modules::app_manager::doctor_status_label(chk.status)),
+                                .child(crate::modules::app_manager::doctor_status_label(
+                                    chk.status,
+                                )),
                         ),
                 );
             }
@@ -3914,11 +4397,16 @@ impl AppView {
         let meta = crate::modules::module_meta(crate::modules::ModuleId::DataManager);
         let snap = &self.data_manager;
 
-        let refresh_btn = widgets::icon_button("data-mgr-refresh", Icon::RefreshCw, "Refresh", &theme)
-            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                this.data_manager = crate::modules::data_manager::DataManagerSnapshot::load_native();
-                cx.notify();
-            }));
+        let refresh_btn = widgets::icon_button(
+            "data-mgr-refresh",
+            Icon::RefreshCw,
+            crate::i18n::t(lang, "common.refresh"),
+            &theme,
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+            this.data_manager = crate::modules::data_manager::DataManagerSnapshot::load_native();
+            cx.notify();
+        }));
 
         let data_config_btn = widgets::icon_button(
             "data-mgr-config",
@@ -3994,7 +4482,7 @@ impl AppView {
             };
             provider_list = provider_list.child(
                 widgets::card(&theme)
-                    .flex()
+                    .flex_row()
                     .items_center()
                     .justify_between()
                     .p(px(12.))
@@ -4035,7 +4523,6 @@ impl AppView {
             .flex()
             .flex_col()
             .gap(px(16.))
-            .p(px(20.))
             .child(crate::components::page_header::render(
                 crate::i18n::t(lang, meta.nav_i18n_key),
                 Some(crate::i18n::t(lang, meta.description_i18n_key).into()),
@@ -4058,7 +4545,7 @@ impl AppView {
                     for tbl in &res.tables {
                         section = section.child(
                             widgets::card(&theme)
-                                .flex()
+                                .flex_row()
                                 .items_center()
                                 .justify_between()
                                 .p(px(10.))
@@ -4070,13 +4557,10 @@ impl AppView {
                                         .child(tbl.name.clone()),
                                 )
                                 .child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .text_color(theme.muted)
-                                        .child(
-                                            crate::i18n::t(lang, "data_mgr.sqlite_rows")
-                                                .replace("{}", &tbl.row_count.to_string()),
-                                        ),
+                                    div().text_size(px(11.)).text_color(theme.muted).child(
+                                        crate::i18n::t(lang, "data_mgr.sqlite_rows")
+                                            .replace("{}", &tbl.row_count.to_string()),
+                                    ),
                                 ),
                         );
                     }
@@ -4104,11 +4588,16 @@ impl AppView {
         let meta = crate::modules::module_meta(crate::modules::ModuleId::WindowsCare);
         let snap = &self.windows_care;
 
-        let refresh_btn = widgets::icon_button("win-care-refresh", Icon::RefreshCw, "Refresh", &theme)
-            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                this.windows_care = crate::modules::windows_care::WindowsCareSnapshot::load_native();
-                cx.notify();
-            }));
+        let refresh_btn = widgets::icon_button(
+            "win-care-refresh",
+            Icon::RefreshCw,
+            crate::i18n::t(lang, "common.refresh"),
+            &theme,
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+            this.windows_care = crate::modules::windows_care::WindowsCareSnapshot::load_native();
+            cx.notify();
+        }));
 
         let wc_config_btn = widgets::icon_button(
             "win-care-config",
@@ -4162,7 +4651,11 @@ impl AppView {
                 format!("{} · {}", snap.os, snap.arch).into(),
                 false,
             ),
-            stat_tile("win_care.cpu_cores", snap.cpu_cores.to_string().into(), true),
+            stat_tile(
+                "win_care.cpu_cores",
+                snap.cpu_cores.to_string().into(),
+                true,
+            ),
         ];
 
         let mut list = div().flex().flex_col().gap(px(8.)).child(
@@ -4186,7 +4679,7 @@ impl AppView {
                 .unwrap_or_else(|| row.spec.target_hint.to_string());
             list = list.child(
                 widgets::card(&theme)
-                    .flex()
+                    .flex_row()
                     .items_center()
                     .justify_between()
                     .gap(px(12.))
@@ -4228,12 +4721,13 @@ impl AppView {
                                     })
                                     .child(privilege_label),
                             )
-                            .child(
-                                div()
-                                    .text_size(px(10.))
-                                    .text_color(theme.muted)
-                                    .child(if row.exists { "exists" } else { "special / missing" }),
-                            ),
+                            .child(div().text_size(px(10.)).text_color(theme.muted).child(
+                                if row.exists {
+                                    "exists"
+                                } else {
+                                    "special / missing"
+                                },
+                            )),
                     ),
             );
         }
@@ -4242,7 +4736,6 @@ impl AppView {
             .flex()
             .flex_col()
             .gap(px(16.))
-            .p(px(20.))
             .child(crate::components::page_header::render(
                 crate::i18n::t(lang, meta.nav_i18n_key),
                 Some(crate::i18n::t(lang, meta.description_i18n_key).into()),
@@ -4259,12 +4752,16 @@ impl AppView {
         let meta = crate::modules::module_meta(crate::modules::ModuleId::LicenseCenter);
         let snap = &self.license_center;
 
-        let refresh_btn = widgets::icon_button("license-refresh", Icon::RefreshCw, "Refresh", &theme)
-            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                this.license_center =
-                    crate::modules::license_center::LicenseSnapshot::load_native();
-                cx.notify();
-            }));
+        let refresh_btn = widgets::icon_button(
+            "license-refresh",
+            Icon::RefreshCw,
+            crate::i18n::t(lang, "common.refresh"),
+            &theme,
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+            this.license_center = crate::modules::license_center::LicenseSnapshot::load_native();
+            cx.notify();
+        }));
 
         let lic_config_btn = widgets::icon_button(
             "license-config",
@@ -4309,7 +4806,11 @@ impl AppView {
 
         let tiles = vec![
             stat_tile("license.edition", snap.windows_product.clone().into(), true),
-            stat_tile("license.version", snap.windows_version.clone().into(), false),
+            stat_tile(
+                "license.version",
+                snap.windows_version.clone().into(),
+                false,
+            ),
             stat_tile("license.build", snap.windows_build.clone().into(), false),
         ];
 
@@ -4365,7 +4866,6 @@ impl AppView {
             .flex()
             .flex_col()
             .gap(px(16.))
-            .p(px(20.))
             .child(crate::components::page_header::render(
                 crate::i18n::t(lang, meta.nav_i18n_key),
                 Some(crate::i18n::t(lang, meta.description_i18n_key).into()),
@@ -4427,7 +4927,6 @@ impl AppView {
             .flex()
             .flex_col()
             .gap(px(16.))
-            .p(px(20.))
             .child(crate::components::page_header::render(
                 crate::i18n::t(lang, meta.nav_i18n_key),
                 Some(crate::i18n::t(lang, meta.description_i18n_key).into()),
@@ -4583,11 +5082,14 @@ impl AppView {
         let mut panel = widgets::card(&theme).child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(px(12.))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w(px(160.))
                         .flex()
                         .flex_col()
                         .gap(px(2.))
@@ -4608,35 +5110,121 @@ impl AppView {
                         )),
                 )
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(
-                            widgets::button(
-                                "batch-enqueue",
-                                crate::i18n::t(lang, "overview.queue_jobs"),
-                                &theme,
+                    widgets::icon_button(
+                        "task-actions",
+                        Icon::Ellipsis,
+                        crate::i18n::t(lang, "common.actions"),
+                        &theme,
+                    )
+                    .on_click(cx.listener(|this, event: &ClickEvent, _window, cx| {
+                        this.task_menu_pos = if this.task_menu_pos.is_some() {
+                            None
+                        } else {
+                            Some(event.position())
+                        };
+                        cx.notify();
+                    }))
+                    .when_some(self.task_menu_pos, |style, pos| {
+                        style.child(
+                            deferred(
+                                anchored()
+                                    .position(pos)
+                                    .anchor(Anchor::TopRight)
+                                    .offset(point(px(16.), px(6.)))
+                                    .snap_to_window_with_margin(px(8.))
+                                    .child(
+                                        div()
+                                            .id("task-actions-menu")
+                                            .role(Role::Menu)
+                                            .w(px(220.))
+                                            .p(px(6.))
+                                            .rounded(theme.r(10.))
+                                            .bg(theme.surface)
+                                            .border_1()
+                                            .border_color(theme.border_strong)
+                                            .shadow_lg()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(2.))
+                                            .on_mouse_down_out(cx.listener(
+                                                |this, _: &MouseDownEvent, _window, cx| {
+                                                    this.task_menu_pos = None;
+                                                    cx.notify();
+                                                },
+                                            ))
+                                            .child(
+                                                div()
+                                                    .id("task-actions-queue")
+                                                    .role(Role::MenuItem)
+                                                    .h(px(30.))
+                                                    .px(px(10.))
+                                                    .rounded(theme.r(6.))
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(8.))
+                                                    .cursor_pointer()
+                                                    .text_size(px(12.))
+                                                    .text_color(theme.text)
+                                                    .hover(move |style| {
+                                                        style.bg(theme.surface_hover)
+                                                    })
+                                                    .on_click(cx.listener(
+                                                        |this, _: &ClickEvent, _window, cx| {
+                                                            this.task_menu_pos = None;
+                                                            this.queue_demo_tasks(cx);
+                                                        },
+                                                    ))
+                                                    .child(crate::components::icons::icon(
+                                                        Icon::Plus,
+                                                        14.,
+                                                        theme.accent,
+                                                    ))
+                                                    .child(crate::i18n::t(
+                                                        lang,
+                                                        "overview.queue_jobs",
+                                                    )),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("task-actions-clear")
+                                                    .role(Role::MenuItem)
+                                                    .h(px(30.))
+                                                    .px(px(10.))
+                                                    .rounded(theme.r(6.))
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(8.))
+                                                    .cursor_pointer()
+                                                    .text_size(px(12.))
+                                                    .text_color(theme.text)
+                                                    .when(
+                                                        self.task_completed_count() == 0,
+                                                        |style| style.opacity(0.5),
+                                                    )
+                                                    .hover(move |style| {
+                                                        style.bg(theme.surface_hover)
+                                                    })
+                                                    .on_click(cx.listener(
+                                                        |this, _: &ClickEvent, _window, cx| {
+                                                            this.task_menu_pos = None;
+                                                            this.open_clear_tasks_dialog(cx);
+                                                        },
+                                                    ))
+                                                    .child(crate::components::icons::icon(
+                                                        Icon::Trash2,
+                                                        14.,
+                                                        theme.danger,
+                                                    ))
+                                                    .child(crate::i18n::t(
+                                                        lang,
+                                                        "downloads.clear_finished",
+                                                    )),
+                                            ),
+                                    ),
                             )
-                            .on_click(cx.listener(
-                                |this, _: &ClickEvent, _window, cx| {
-                                    this.queue_demo_tasks(cx);
-                                },
-                            )),
+                            .priority(10),
                         )
-                        .child(
-                            widgets::secondary_button(
-                                "batch-clear",
-                                crate::i18n::t(lang, "downloads.clear_finished"),
-                                &theme,
-                            )
-                            .when(self.task_completed_count() == 0, |style| style.opacity(0.5))
-                            .on_click(cx.listener(
-                                |this, _: &ClickEvent, _window, cx| {
-                                    this.open_clear_tasks_dialog(cx);
-                                },
-                            )),
-                        ),
+                    }),
                 ),
         );
 
@@ -4679,193 +5267,6 @@ impl AppView {
             );
         }
         panel.child(list)
-    }
-
-    fn downloads_screen(&mut self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = *theme;
-        let lang = self.settings.language;
-        let mut section = div().flex().flex_col().gap(px(16.));
-
-        let mut add_card = widgets::card(&theme)
-            .child(heading(crate::i18n::t(lang, "downloads.add_title"), &theme))
-            .child(caption(
-                crate::i18n::t(lang, "downloads.add_caption"),
-                &theme,
-            ))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(240.))
-                            .child(self.download_input.clone()),
-                    )
-                    .child(
-                        widgets::button_with_icon(
-                            "download-add",
-                            Icon::Plus,
-                            crate::i18n::t(lang, "downloads.add_title"),
-                            &theme,
-                        )
-                        .on_click(cx.listener(
-                            |this, _: &ClickEvent, window, cx| {
-                                this.submit_download(window, cx);
-                            },
-                        )),
-                    ),
-            );
-        if let Some(err) = &self.download_url_error {
-            add_card = add_card.child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(theme.danger)
-                    .child(err.clone()),
-            );
-        }
-        section = section.child(add_card);
-
-        let active = self.downloads.active_count();
-        let completed = self.downloads.completed_count();
-        let clearable = self
-            .downloads
-            .jobs()
-            .iter()
-            .filter(|job| {
-                matches!(
-                    job.status,
-                    crate::services::download::DownloadStatus::Completed
-                        | crate::services::download::DownloadStatus::Canceled
-                )
-            })
-            .count();
-        section = section.child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .flex_wrap()
-                .gap(px(12.))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .child(heading(
-                            crate::i18n::t(lang, "downloads.queue_title")
-                                .replacen("{}", &active.to_string(), 1)
-                                .replacen("{}", &completed.to_string(), 1),
-                            &theme,
-                        ))
-                        .child(caption(
-                            crate::i18n::t(lang, "downloads.queue_meta")
-                                .replacen("{}", &self.downloads.max_concurrent().to_string(), 1)
-                                .replacen(
-                                    "{}",
-                                    &crate::services::download::MAX_CONCURRENCY.to_string(),
-                                    1,
-                                )
-                                .replacen("{}", &TICK_MS.to_string(), 1),
-                            &theme,
-                        )),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(
-                            widgets::secondary_button(
-                                "download-demo-urls",
-                                crate::i18n::t(self.settings.language, "downloads.queue_demo"),
-                                &theme,
-                            )
-                            .on_click(cx.listener(
-                                |this, _: &ClickEvent, _window, cx| {
-                                    this.queue_demo_downloads(cx);
-                                },
-                            )),
-                        )
-                        .child(
-                            widgets::secondary_button(
-                                "download-clear",
-                                crate::i18n::t(self.settings.language, "downloads.clear_finished"),
-                                &theme,
-                            )
-                            .when(clearable == 0, |style| style.opacity(0.5))
-                            .on_click(cx.listener(
-                                |this, _: &ClickEvent, _window, cx| {
-                                    this.open_clear_downloads_dialog(cx);
-                                },
-                            )),
-                        ),
-                ),
-        );
-
-        if self.downloads.jobs().is_empty() {
-            section = section.child(
-                div()
-                    .p(px(20.))
-                    .rounded(theme.r(12.))
-                    .border_1()
-                    .border_color(theme.border)
-                    .flex()
-                    .justify_center()
-                    .child(caption(
-                        crate::i18n::t(self.settings.language, "downloads.empty"),
-                        &theme,
-                    )),
-            );
-            return section;
-        }
-
-        let mut list = div().flex().flex_col().gap(px(8.));
-        for job in self.downloads.jobs() {
-            let id = job.id;
-            let status = job.status;
-            let color = download_status_color(status, &theme);
-            let detail = match &job.error {
-                Some(err) => crate::i18n::t(lang, "downloads.detail_error")
-                    .replacen("{}", status.label(), 1)
-                    .replacen("{:.0}", &format!("{:.0}", job.fraction() * 100.0), 1)
-                    .replacen("{}", &job.attempts.to_string(), 1)
-                    .replacen("{}", &widgets::truncate(err, 40), 1),
-                None if job.total_bytes > 0 => crate::i18n::t(lang, "downloads.detail_progress")
-                    .replacen("{}", status.label(), 1)
-                    .replacen("{}", &widgets::format_bytes(job.downloaded_bytes), 1)
-                    .replacen("{}", &widgets::format_bytes(job.total_bytes), 1)
-                    .replacen("{:.0}", &format!("{:.0}", job.fraction() * 100.0), 1)
-                    .replacen("{}", &job.attempts.to_string(), 1),
-                None => format!("{} · {}", status.label(), widgets::truncate(&job.url, 40)),
-            };
-            let row = progress_row(
-                format!("{}  #{}", widgets::truncate(&job.filename, 40), id),
-                detail,
-                job.fraction(),
-                color,
-                &theme,
-            );
-            let actions = download_job_actions(status, id, lang, &theme, cx);
-            list = list.child(
-                div().flex().flex_col().gap(px(6.)).child(row).child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .child(caption(widgets::truncate(&job.url, 72), &theme)),
-                        )
-                        .child(actions),
-                ),
-            );
-        }
-        section.child(list)
     }
 
     fn updates_screen(&mut self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
@@ -5240,7 +5641,7 @@ impl AppView {
                 crate::i18n::t(lang, "settings.ask_before_install"),
                 crate::i18n::t(lang, "updates.ask_install_desc"),
                 widgets::switch("update-ask-install", ask_before_install, &theme).on_click(
-                    cx.listener(|this, _: &ClickEvent, _window, cx| {
+                    cx.listener(|this, _: &bool, _window, cx| {
                         this.settings.ask_before_install = !this.settings.ask_before_install;
                         this.persist_settings();
                         cx.notify();
@@ -5708,14 +6109,9 @@ impl AppView {
                                             .replacen("{}", &concurrency.to_string(), 1),
                                     ),
                             )
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(theme.muted)
-                                    .child(format!(
-                                        "{MIN_CONCURRENT_DOWNLOADS}–{MAX_CONCURRENT_DOWNLOADS}"
-                                    )),
-                            ),
+                            .child(div().text_size(px(11.)).text_color(theme.muted).child(
+                                format!("{MIN_CONCURRENT_DOWNLOADS}–{MAX_CONCURRENT_DOWNLOADS}"),
+                            )),
                     )
                     .child({
                         let view = cx.entity().clone();
@@ -5747,7 +6143,7 @@ impl AppView {
                 crate::i18n::t(lang, "settings.auto_check"),
                 crate::i18n::t(lang, "settings.auto_check_desc"),
                 widgets::switch("settings-auto-check", auto_check, &theme).on_click(cx.listener(
-                    |this, _: &ClickEvent, _window, cx| {
+                    |this, _: &bool, _window, cx| {
                         this.settings.auto_check_updates = !this.settings.auto_check_updates;
                         this.persist_settings();
                         cx.notify();
@@ -5759,7 +6155,7 @@ impl AppView {
                 crate::i18n::t(lang, "settings.auto_download"),
                 crate::i18n::t(lang, "settings.auto_download_desc"),
                 widgets::switch("settings-auto-download", auto_download, &theme).on_click(
-                    cx.listener(|this, _: &ClickEvent, _window, cx| {
+                    cx.listener(|this, _: &bool, _window, cx| {
                         this.settings.auto_download_updates = !this.settings.auto_download_updates;
                         this.persist_settings();
                         cx.notify();
@@ -5800,10 +6196,7 @@ impl AppView {
             );
 
         let style_card = widgets::card(&theme)
-            .child(heading(
-                crate::i18n::t(lang, "settings.style"),
-                &theme,
-            ))
+            .child(heading(crate::i18n::t(lang, "settings.style"), &theme))
             .child(caption(
                 crate::i18n::t(lang, "settings.style_caption"),
                 &theme,
@@ -5822,9 +6215,11 @@ impl AppView {
                             self.settings.style == style,
                             &theme,
                         )
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                            this.set_app_style(style, cx);
-                        }))
+                        .on_click(cx.listener(
+                            move |this, _: &ClickEvent, _window, cx| {
+                                this.set_app_style(style, cx);
+                            },
+                        ))
                     })),
             );
 
@@ -6381,7 +6776,7 @@ impl AppView {
                         )
                         .child(
                             widgets::switch("showcase-switch", self.showcase_toggle, &theme)
-                                .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                .on_click(cx.listener(|this, _: &bool, _window, cx| {
                                     this.showcase_toggle = !this.showcase_toggle;
                                     cx.notify();
                                 })),
@@ -6394,6 +6789,7 @@ impl AppView {
                         .gap(px(6.))
                         .child(caption(crate::i18n::t(lang, "showcase.progress"), &theme))
                         .child(widgets::progress_bar(
+                            "showcase-progress",
                             0.64,
                             theme.accent,
                             theme.border,
@@ -6568,14 +6964,14 @@ impl AppView {
                         )),
                     )
                     .child(popover_trigger)
-                    .child(tooltip::attach(
+                    .child(
                         widgets::secondary_button(
                             "showcase-tooltip",
                             crate::i18n::t(lang, "showcase.tooltip_button"),
                             &theme,
-                        ),
-                        crate::i18n::t(lang, "showcase.tooltip_text"),
-                    ))
+                        )
+                        .tooltip(crate::i18n::t(lang, "showcase.tooltip_text")),
+                    )
                     .child(
                         widgets::ghost_button(
                             "showcase-toast-info",
@@ -6974,6 +7370,68 @@ impl AppView {
             (Icon::TriangleAlert, "TriangleAlert"),
             (Icon::CircleCheck, "CircleCheck"),
         ];
+        let kit_card = widgets::card(&theme)
+            .child(heading(crate::i18n::t(lang, "showcase.kit_title"), &theme))
+            .child(caption(
+                crate::i18n::t(lang, "showcase.kit_caption"),
+                &theme,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(theme.muted)
+                            .child(crate::i18n::t(lang, "showcase.kbd_hint")),
+                    )
+                    .child(kbd::badge("Ctrl+K", &theme))
+                    .child(kbd::badge("Esc", &theme))
+                    .child(kbd::badge("Ctrl+1…6", &theme)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(widgets::icon_button(
+                        "showcase-icon-search",
+                        Icon::Search,
+                        crate::i18n::t(lang, "search.menu"),
+                        &theme,
+                    ))
+                    .child(widgets::icon_button(
+                        "showcase-icon-bell",
+                        Icon::Bell,
+                        crate::i18n::t(lang, "title.notifications"),
+                        &theme,
+                    ))
+                    .child(widgets::icon_button(
+                        "showcase-icon-settings",
+                        Icon::Settings,
+                        crate::i18n::t(lang, "title.settings"),
+                        &theme,
+                    ))
+                    .child(widgets::icon_button(
+                        "showcase-icon-refresh",
+                        Icon::RefreshCw,
+                        crate::i18n::t(lang, "common.refresh"),
+                        &theme,
+                    ))
+                    .child(widgets::icon_button(
+                        "showcase-icon-copy",
+                        Icon::Copy,
+                        crate::i18n::t(lang, "context.copy"),
+                        &theme,
+                    )),
+            );
+
         let icons_card = widgets::card(&theme)
             .child(heading(
                 crate::i18n::t(lang, "showcase.icons_title"),
@@ -7522,8 +7980,20 @@ impl AppView {
             let catalog = [
                 ("doc-1", "TERMS.md", "Document", 4_200u64, "Ready"),
                 ("doc-2", "SECURITY.md", "Document", 3_800u64, "Ready"),
-                ("pkg-1", "tm-gpui-0.1.0.exe", "Installer", 14_500_000u64, "Signed"),
-                ("pkg-2", "update-manifest.json", "Metadata", 1_120u64, "Verified"),
+                (
+                    "pkg-1",
+                    "tm-gpui-0.1.0.exe",
+                    "Installer",
+                    14_500_000u64,
+                    "Signed",
+                ),
+                (
+                    "pkg-2",
+                    "update-manifest.json",
+                    "Metadata",
+                    1_120u64,
+                    "Verified",
+                ),
                 ("log-1", "runtime-2026-12.log", "Log", 28_400u64, "Active"),
             ];
             let mut rows: Vec<_> = self
@@ -7570,77 +8040,73 @@ impl AppView {
                     .sortable(dir_for("size")),
                 grid_list::GridColumn::new("status", "Status").width(90.),
             ];
-            let items: Vec<grid_list::GridListItem> = rows
-                .into_iter()
-                .enumerate()
-                .map(|(row_idx, (id, name, kind, size_b, status))| {
-                    let selected = self.grid_demo_selected.contains(id);
-                    let id_s: SharedString = id.into();
-                    grid_list::GridListItem {
-                        id: id_s,
-                        drag_label: name.into(),
-                        selected,
-                        cells: vec![
-                            div()
-                                .text_size(px(12.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.text)
-                                .child(name)
-                                .into_any_element(),
-                            div()
-                                .text_size(px(12.))
-                                .text_color(theme.muted)
-                                .child(kind)
-                                .into_any_element(),
-                            div()
-                                .text_size(px(12.))
-                                .text_color(theme.muted)
-                                .child(widgets::format_bytes(size_b))
-                                .into_any_element(),
-                            widgets::badge(status, theme.accent, theme.accent_soft(), &theme)
-                                .into_any_element(),
-                        ],
-                        card: div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.))
-                            .child(
+            let items: Vec<grid_list::GridListItem> =
+                rows.into_iter()
+                    .enumerate()
+                    .map(|(row_idx, (id, name, kind, size_b, status))| {
+                        let selected = self.grid_demo_selected.contains(id);
+                        let id_s: SharedString = id.into();
+                        grid_list::GridListItem {
+                            id: id_s,
+                            drag_label: name.into(),
+                            selected,
+                            cells: vec![
                                 div()
-                                    .text_size(px(13.))
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.text)
-                                    .child(name),
-                            )
-                            .child(
+                                    .child(name)
+                                    .into_any_element(),
                                 div()
-                                    .text_size(px(11.))
+                                    .text_size(px(12.))
                                     .text_color(theme.muted)
-                                    .child(format!("{kind} · {}", widgets::format_bytes(size_b))),
-                            )
-                            .child(widgets::badge(
-                                status,
-                                theme.accent,
-                                theme.accent_soft(),
-                                &theme,
-                            ))
-                            .into_any_element(),
-                        actions: Some(
-                            row_actions::bar(vec![
-                                widgets::icon_button(
+                                    .child(kind)
+                                    .into_any_element(),
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(theme.muted)
+                                    .child(widgets::format_bytes(size_b))
+                                    .into_any_element(),
+                                widgets::badge(status, theme.accent, theme.accent_soft(), &theme)
+                                    .into_any_element(),
+                            ],
+                            card: div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.))
+                                .child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.text)
+                                        .child(name),
+                                )
+                                .child(
+                                    div().text_size(px(11.)).text_color(theme.muted).child(
+                                        format!("{kind} · {}", widgets::format_bytes(size_b)),
+                                    ),
+                                )
+                                .child(widgets::badge(
+                                    status,
+                                    theme.accent,
+                                    theme.accent_soft(),
+                                    &theme,
+                                ))
+                                .into_any_element(),
+                            actions: Some(
+                                row_actions::bar(vec![widgets::icon_button(
                                     ("grid-demo-copy", row_idx),
                                     Icon::Copy,
                                     "Copy",
                                     &theme,
                                 )
+                                .into_any_element()])
                                 .into_any_element(),
-                            ])
-                            .into_any_element(),
-                        ),
-                    }
-                })
-                .collect();
-            let mut props =
-                grid_list::GridListProps::new("showcase-grid-list", columns, items);
+                            ),
+                        }
+                    })
+                    .collect();
+            let mut props = grid_list::GridListProps::new("showcase-grid-list", columns, items);
             props.view_mode = self.grid_demo_mode;
             props.selectable = true;
             props.draggable = true;
@@ -7847,17 +8313,315 @@ impl AppView {
                 vec![
                     widgets::card(&theme)
                         .child(heading("6 Visual Styles", &theme))
-                        .child(caption("Minimal, Glass, Metro, Elevated, Soft, Contrast.", &theme))
+                        .child(caption(
+                            "Minimal, Glass, Metro, Elevated, Soft, Contrast.",
+                            &theme,
+                        ))
                         .into_any_element(),
                     widgets::card(&theme)
                         .child(heading("20 Tailwind Colors", &theme))
-                        .child(caption("Red through Rose plus Slate, Zinc and Stone.", &theme))
+                        .child(caption(
+                            "Red through Rose plus Slate, Zinc and Stone.",
+                            &theme,
+                        ))
                         .into_any_element(),
                     widgets::card(&theme)
                         .child(heading("Overlay Tokens", &theme))
-                        .child(caption("Sticky header, scrollable body and sticky footer.", &theme))
+                        .child(caption(
+                            "Sticky header, scrollable body and sticky footer.",
+                            &theme,
+                        ))
                         .into_any_element(),
                 ],
+            ));
+
+        let select_options = vec![
+            select::SelectOption::new("overview", "Overview"),
+            select::SelectOption::new("downloads", "Downloads"),
+            select::SelectOption::new("updates", "Updates"),
+            select::SelectOption::new("resources", "Resources"),
+            select::SelectOption::new("settings", "Settings"),
+            select::SelectOption::new("components", "Components"),
+        ];
+        let selected_option_label = select_options
+            .get(self.showcase_select_index)
+            .map(|option| option.label.clone());
+        let entity_select_toggle = cx.entity().clone();
+        let entity_select_pick = cx.entity().clone();
+        let entity_date_prev = cx.entity().clone();
+        let entity_date_next = cx.entity().clone();
+        let entity_date_pick = cx.entity().clone();
+        let entity_color_pick = cx.entity().clone();
+        let month_names = [
+            "January",
+            "February",
+            "March",
+            "April",
+            "May",
+            "June",
+            "July",
+            "August",
+            "September",
+            "October",
+            "November",
+            "December",
+        ];
+        let month_index = self.showcase_date_month.saturating_sub(1).min(11) as usize;
+        let month_label = format!("{} {}", month_names[month_index], self.showcase_date_year);
+        let color_presets = [
+            color_picker::ColorPreset {
+                name: "Accent",
+                color: theme.accent,
+            },
+            color_picker::ColorPreset {
+                name: "Success",
+                color: theme.success,
+            },
+            color_picker::ColorPreset {
+                name: "Warning",
+                color: theme.warning,
+            },
+            color_picker::ColorPreset {
+                name: "Danger",
+                color: theme.danger,
+            },
+            color_picker::ColorPreset {
+                name: "Indigo",
+                color: gpui::hsla(235. / 360., 0.56, 0.62, 1.),
+            },
+            color_picker::ColorPreset {
+                name: "Emerald",
+                color: gpui::hsla(152. / 360., 0.55, 0.46, 1.),
+            },
+            color_picker::ColorPreset {
+                name: "Amber",
+                color: gpui::hsla(38. / 360., 0.9, 0.55, 1.),
+            },
+            color_picker::ColorPreset {
+                name: "Rose",
+                color: gpui::hsla(345. / 360., 0.72, 0.58, 1.),
+            },
+        ];
+        let advanced_forms_card = widgets::card(&theme)
+            .child(heading("Select, DatePicker, ColorPicker", &theme))
+            .child(caption(
+                "Controlled form components with hover, selected and focus states.",
+                &theme,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(16.))
+                    .items_start()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .w(px(220.))
+                            .child(caption("Select / Combobox", &theme))
+                            .child(select::render(
+                                "showcase-select",
+                                selected_option_label,
+                                "Choose a screen",
+                                self.showcase_select_open,
+                                &select_options,
+                                &theme,
+                                move |_ev, _w, cx| {
+                                    entity_select_toggle.update(cx, |this, cx| {
+                                        this.showcase_select_open = !this.showcase_select_open;
+                                        cx.notify();
+                                    });
+                                },
+                                std::rc::Rc::new(move |id, _ev, _w, cx| {
+                                    let index = match id.as_ref() {
+                                        "overview" => 0,
+                                        "downloads" => 1,
+                                        "updates" => 2,
+                                        "resources" => 3,
+                                        "settings" => 4,
+                                        "components" => 5,
+                                        _ => 0,
+                                    };
+                                    entity_select_pick.update(cx, |this, cx| {
+                                        this.showcase_select_index = index;
+                                        this.showcase_select_open = false;
+                                        cx.notify();
+                                    });
+                                }),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .child(caption("DatePicker", &theme))
+                            .child(date_picker::render(
+                                month_label,
+                                self.showcase_date_year,
+                                self.showcase_date_month,
+                                self.showcase_date_day,
+                                &theme,
+                                move |_ev, _w, cx| {
+                                    entity_date_prev.update(cx, |this, cx| {
+                                        if this.showcase_date_month <= 1 {
+                                            this.showcase_date_month = 12;
+                                            this.showcase_date_year -= 1;
+                                        } else {
+                                            this.showcase_date_month -= 1;
+                                        }
+                                        this.showcase_date_day = None;
+                                        cx.notify();
+                                    });
+                                },
+                                move |_ev, _w, cx| {
+                                    entity_date_next.update(cx, |this, cx| {
+                                        if this.showcase_date_month >= 12 {
+                                            this.showcase_date_month = 1;
+                                            this.showcase_date_year += 1;
+                                        } else {
+                                            this.showcase_date_month += 1;
+                                        }
+                                        this.showcase_date_day = None;
+                                        cx.notify();
+                                    });
+                                },
+                                std::rc::Rc::new(move |day, _ev, _w, cx| {
+                                    entity_date_pick.update(cx, |this, cx| {
+                                        this.showcase_date_day = Some(day);
+                                        cx.notify();
+                                    });
+                                }),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .flex_1()
+                            .min_w(px(220.))
+                            .child(caption("ColorPicker", &theme))
+                            .child(color_picker::render(
+                                &color_presets,
+                                self.showcase_color_index,
+                                &theme,
+                                std::rc::Rc::new(move |index, _ev, _w, cx| {
+                                    entity_color_pick.update(cx, |this, cx| {
+                                        this.showcase_color_index = index;
+                                        cx.notify();
+                                    });
+                                }),
+                            )),
+                    ),
+            );
+        let file_items = vec![
+            file_preview::FilePreviewItem::new(
+                "README.md",
+                "Document",
+                "# TM System Manager\n\nDesktop shell built on GPUI.",
+            ),
+            file_preview::FilePreviewItem::new(
+                "settings.json",
+                "Config",
+                "{\n  \"theme\": \"dark\",\n  \"language\": \"vi\"\n}",
+            ),
+            file_preview::FilePreviewItem::new(
+                "release-notes.txt",
+                "Text",
+                "v0.1.0 - initial desktop build",
+            ),
+        ];
+        let entity_file_pick = cx.entity().clone();
+        let advanced_data_card = widgets::card(&theme)
+            .child(heading("CodeBlock & FilePreview", &theme))
+            .child(caption(
+                "Read-only code viewer with copy action and a selectable file preview.",
+                &theme,
+            ))
+            .child(code_block::render(
+                "sample.rs",
+                "Rust",
+                "fn main() {\n    let items = vec![1, 2, 3];\n    println!(\"items: {:?}\", items);\n}",
+                &theme,
+            ))
+            .child(file_preview::render(
+                &file_items,
+                self.showcase_file_index,
+                &theme,
+                std::rc::Rc::new(move |index, _ev, _w, cx| {
+                    entity_file_pick.update(cx, |this, cx| {
+                        this.showcase_file_index = index;
+                        cx.notify();
+                    });
+                }),
+            ));
+        let advanced_feedback_card = widgets::card(&theme)
+            .child(heading("ProgressRing", &theme))
+            .child(caption(
+                "Circular progress drawn with GPUI canvas for compact status tiles.",
+                &theme,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(18.))
+                    .child(progress_ring::render(
+                        0.32,
+                        72.,
+                        theme.success,
+                        progress_ring::percent_label(0.32),
+                    ))
+                    .child(progress_ring::render(
+                        0.72,
+                        88.,
+                        theme.accent,
+                        progress_ring::percent_label(0.72),
+                    ))
+                    .child(progress_ring::render(
+                        0.91,
+                        72.,
+                        theme.warning,
+                        progress_ring::percent_label(0.91),
+                    )),
+            );
+        let carousel_slides = vec![
+            carousel::CarouselSlide::new(
+                "Unified desktop shell",
+                "One GPUI window with sidebar, titlebar, status bar and overlays.",
+            ),
+            carousel::CarouselSlide::new(
+                "Shared component library",
+                "Buttons, forms, data views, feedback states and overlays.",
+            ),
+            carousel::CarouselSlide::new(
+                "Safe by default",
+                "Sensitive actions ask for confirmation before running.",
+            ),
+        ];
+        let entity_carousel = cx.entity().clone();
+        let advanced_overlays_card = widgets::card(&theme)
+            .child(heading("Carousel", &theme))
+            .child(caption(
+                "Controlled slides with previous/next buttons and dot navigation.",
+                &theme,
+            ))
+            .child(carousel::render(
+                &carousel_slides,
+                self.showcase_carousel_index,
+                &theme,
+                std::rc::Rc::new(move |index, _ev, _w, cx| {
+                    entity_carousel.update(cx, |this, cx| {
+                        this.showcase_carousel_index = index;
+                        cx.notify();
+                    });
+                }),
             ));
 
         let page = self.component_page;
@@ -7867,6 +8631,7 @@ impl AppView {
                 .flex_col()
                 .gap(px(16.))
                 .child(buttons_card)
+                .child(kit_card)
                 .child(badges_card)
                 .child(identity_card)
                 .child(icons_card),
@@ -7876,7 +8641,8 @@ impl AppView {
                 .gap(px(16.))
                 .child(input_card)
                 .child(form_fields_card)
-                .child(file_dialogs_card),
+                .child(file_dialogs_card)
+                .child(advanced_forms_card),
             ComponentPage::Data => div()
                 .flex()
                 .flex_col()
@@ -7884,13 +8650,15 @@ impl AppView {
                 .child(grid_demo_card)
                 .child(tree_demo_card)
                 .child(bento_demo_card)
-                .child(cards_card),
+                .child(cards_card)
+                .child(advanced_data_card),
             ComponentPage::Feedback => div()
                 .flex()
                 .flex_col()
                 .gap(px(16.))
                 .child(alerts_demo_card)
                 .child(progress_card)
+                .child(advanced_feedback_card)
                 .child(loading_card)
                 .child(state_card),
             ComponentPage::Overlays => div()
@@ -7898,6 +8666,7 @@ impl AppView {
                 .flex_col()
                 .gap(px(16.))
                 .child(overlays_card)
+                .child(advanced_overlays_card)
                 .child(accordion_card)
                 .child(nav_card),
         };
@@ -7948,6 +8717,7 @@ impl AppView {
                     .into_any_element()
             }
             SlideoverKind::YtDlpTools => self.ytdlp_tools_slideover_body(theme, cx),
+            SlideoverKind::YtDlpHistory => self.ytdlp_history_slideover_body(theme, cx),
             SlideoverKind::AppManagerConfig => self.app_manager_config_slideover_body(theme),
             SlideoverKind::DataManagerConfig => self.data_manager_config_slideover_body(theme),
             SlideoverKind::WindowsCareConfig => self.windows_care_config_slideover_body(theme),
@@ -7961,7 +8731,12 @@ impl AppView {
             .flex_col()
             .gap(px(4.))
             .p(px(12.))
-            .child(div().text_size(px(11.)).text_color(theme.muted).child(label))
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(theme.muted)
+                    .child(label),
+            )
             .child(div().text_size(px(11.)).text_color(theme.text).child(value))
             .into_any_element()
     }
@@ -7995,7 +8770,7 @@ impl AppView {
                 theme,
             ))
             .child(Self::info_kv_card(
-                "Schema".into(),
+                crate::i18n::t(lang, "info.schema").into(),
                 format!("v{}", snap.schema_version).into(),
                 theme,
             ))
@@ -8031,7 +8806,7 @@ impl AppView {
                 theme,
             ))
             .child(Self::info_kv_card(
-                "Security".into(),
+                crate::i18n::t(lang, "info.security").into(),
                 crate::i18n::t(lang, "data_mgr.secrets_note").into(),
                 theme,
             ))
@@ -8057,15 +8832,15 @@ impl AppView {
                 theme,
             ))
             .child(Self::info_kv_card(
-                "Safety".into(),
-                "Read-only preview. No files are modified or deleted without explicit confirmation."
-                    .into(),
+                crate::i18n::t(lang, "info.safety").into(),
+                crate::i18n::t(lang, "info.safety_body").into(),
                 theme,
             ))
             .into_any_element()
     }
 
     fn license_center_config_slideover_body(&self, theme: &Theme) -> AnyElement {
+        let lang = self.settings.language;
         let snap = &self.license_center;
         div()
             .w_full()
@@ -8073,23 +8848,19 @@ impl AppView {
             .flex_col()
             .gap(px(10.))
             .child(Self::info_kv_card(
-                "Source".into(),
+                crate::i18n::t(lang, "info.source").into(),
                 snap.activation_source.into(),
                 theme,
             ))
             .child(Self::info_kv_card(
-                "Policy".into(),
-                "Read-only inspection. Product keys are masked and never logged or bypassed.".into(),
+                crate::i18n::t(lang, "info.policy").into(),
+                crate::i18n::t(lang, "info.policy_body").into(),
                 theme,
             ))
             .into_any_element()
     }
 
-    fn ytdlp_tools_slideover_body(
-        &mut self,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn ytdlp_tools_slideover_body(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let theme = *theme;
         let lang = self.settings.language;
         let snap = self.ytdlp.snapshot();
@@ -8140,17 +8911,14 @@ impl AppView {
                             .child(crate::i18n::t(lang, "ytdlp.binary_path")),
                     )
                     .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(theme.text)
-                            .child(
-                                snap.configured_binary_path
-                                    .as_ref()
-                                    .or(snap.binary_path.as_ref())
-                                    .unwrap_or(&snap.default_binary_path)
-                                    .display()
-                                    .to_string(),
-                            ),
+                        div().text_size(px(11.)).text_color(theme.text).child(
+                            snap.configured_binary_path
+                                .as_ref()
+                                .or(snap.binary_path.as_ref())
+                                .unwrap_or(&snap.default_binary_path)
+                                .display()
+                                .to_string(),
+                        ),
                     )
                     .child(
                         div()
@@ -8170,12 +8938,18 @@ impl AppView {
                                     .text_size(px(11.))
                                     .text_color(theme.text)
                                     .child(crate::i18n::t(lang, "ytdlp.choose_binary"))
-                                    .on_click(cx.listener(|_this, _: &ClickEvent, _window, cx| {
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
                                         let options = PathPromptOptions {
                                             files: true,
                                             directories: false,
                                             multiple: false,
-                                            prompt: Some("Select yt-dlp.exe".into()),
+                                            prompt: Some(
+                                                crate::i18n::t(
+                                                    this.settings.language,
+                                                    "ytdlp.prompt_binary",
+                                                )
+                                                .into(),
+                                            ),
                                         };
                                         let rx = cx.prompt_for_paths(options);
                                         cx.spawn(async move |this, cx| {
@@ -8204,12 +8978,18 @@ impl AppView {
                                     .text_size(px(11.))
                                     .text_color(theme.text)
                                     .child(crate::i18n::t(lang, "ytdlp.choose_folder"))
-                                    .on_click(cx.listener(|_this, _: &ClickEvent, _window, cx| {
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
                                         let options = PathPromptOptions {
                                             files: false,
                                             directories: true,
                                             multiple: false,
-                                            prompt: Some("Select folder for yt-dlp.exe".into()),
+                                            prompt: Some(
+                                                crate::i18n::t(
+                                                    this.settings.language,
+                                                    "ytdlp.prompt_folder",
+                                                )
+                                                .into(),
+                                            ),
                                         };
                                         let rx = cx.prompt_for_paths(options);
                                         cx.spawn(async move |this, cx| {
@@ -8276,16 +9056,12 @@ impl AppView {
                         )
                         .when_some(pct, |card, p| {
                             card.child(
-                                div()
-                                    .w_full()
-                                    .h(px(4.))
-                                    .bg(theme.surface_hover)
-                                    .child(
-                                        div()
-                                            .h_full()
-                                            .w(relative((p / 100.0).clamp(0.0, 1.0)))
-                                            .bg(theme.accent),
-                                    ),
+                                div().w_full().h(px(4.)).bg(theme.surface_hover).child(
+                                    div()
+                                        .h_full()
+                                        .w(relative((p / 100.0).clamp(0.0, 1.0)))
+                                        .bg(theme.accent),
+                                ),
                             )
                         }),
                 )
@@ -8318,13 +9094,13 @@ impl AppView {
                                     })
                                     .child(format!(
                                         "ffmpeg: {}",
-                                        snap.ffmpeg_version
-                                            .as_deref()
-                                            .unwrap_or(if snap.ffmpeg_path.is_some() {
-                                                "Installed"
+                                        snap.ffmpeg_version.as_deref().unwrap_or(
+                                            if snap.ffmpeg_path.is_some() {
+                                                crate::i18n::t(lang, "common.installed")
                                             } else {
-                                                "Missing"
-                                            })
+                                                crate::i18n::t(lang, "common.missing")
+                                            }
+                                        )
                                     )),
                             )
                             .child(
@@ -8338,15 +9114,55 @@ impl AppView {
                                     })
                                     .child(format!(
                                         "ffprobe: {}",
-                                        snap.ffprobe_version
-                                            .as_deref()
-                                            .unwrap_or(if snap.ffprobe_path.is_some() {
-                                                "Installed"
+                                        snap.ffprobe_version.as_deref().unwrap_or(
+                                            if snap.ffprobe_path.is_some() {
+                                                crate::i18n::t(lang, "common.installed")
                                             } else {
-                                                "Missing"
-                                            })
+                                                crate::i18n::t(lang, "common.missing")
+                                            }
+                                        )
                                     )),
                             ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .children(crate::modules::ytdlp::FfmpegSource::ALL.iter().copied().map(
+                                |src| {
+                                    let active = snap.ffmpeg_source == src;
+                                    div()
+                                        .id(("ytdlp-ffmpeg-src", src as usize))
+                                        .role(Role::Button)
+                                        .cursor_pointer()
+                                        .px(px(8.))
+                                        .h(px(24.))
+                                        .flex()
+                                        .items_center()
+                                        .bg(if active {
+                                            theme.accent_bg()
+                                        } else {
+                                            theme.surface
+                                        })
+                                        .text_size(px(10.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(if active { theme.accent } else { theme.muted })
+                                        .child(src.label())
+                                        .on_click(cx.listener(
+                                            move |this, _: &ClickEvent, _window, cx| {
+                                                this.ytdlp.set_ffmpeg_source(src);
+                                                cx.notify();
+                                            },
+                                        ))
+                                },
+                            )),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.))
+                            .text_color(theme.muted)
+                            .child(snap.ffmpeg_source.download_url()),
                     )
                     .child(
                         div()
@@ -8364,8 +9180,15 @@ impl AppView {
                             .text_color(theme.text)
                             .child(crate::i18n::t(lang, "ytdlp.ffmpeg_download"))
                             .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                                this.ytdlp.trigger_ffmpeg_download();
-                                cx.notify();
+                                let lang = this.settings.language;
+                                this.open_confirm_dialog(
+                                    DialogKind::DownloadFfmpeg,
+                                    "dialog.download_ffmpeg.title",
+                                    crate::i18n::t(lang, "dialog.download_ffmpeg.body").to_string(),
+                                    "dialog.download_ffmpeg.confirm",
+                                    false,
+                                    cx,
+                                );
                             })),
                     )
                     .when_some(snap.ffmpeg_status.clone(), |el, msg| {
@@ -8387,20 +9210,154 @@ impl AppView {
                                 )
                                 .when_some(pct, |wrap, p| {
                                     wrap.child(
-                                        div()
-                                            .w_full()
-                                            .h(px(4.))
-                                            .bg(theme.surface_hover)
-                                            .child(
-                                                div()
-                                                    .h_full()
-                                                    .w(relative((p / 100.0).clamp(0.0, 1.0)))
-                                                    .bg(theme.accent),
-                                            ),
+                                        div().w_full().h(px(4.)).bg(theme.surface_hover).child(
+                                            div()
+                                                .h_full()
+                                                .w(relative((p / 100.0).clamp(0.0, 1.0)))
+                                                .bg(theme.accent),
+                                        ),
                                     )
                                 }),
                         )
                     }),
+            )
+            .child(
+                widgets::card(&theme)
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .p(px(12.))
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.text)
+                            .child("Download Options"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .min_w(px(0.))
+                                    .flex_1()
+                                    .text_size(px(10.))
+                                    .text_color(theme.muted)
+                                    .child(format!("Output: {}", snap.output_dir.display())),
+                            )
+                            .child(
+                                div()
+                                    .id("ytdlp-slide-output-dir")
+                                    .role(Role::Button)
+                                    .cursor_pointer()
+                                    .px(px(8.))
+                                    .h(px(22.))
+                                    .flex()
+                                    .items_center()
+                                    .bg(theme.surface_hover)
+                                    .text_size(px(10.))
+                                    .text_color(theme.text)
+                                    .child(crate::i18n::t(lang, "ytdlp.choose_folder"))
+                                    .on_click(cx.listener(|_this, _: &ClickEvent, _window, cx| {
+                                        let options = PathPromptOptions {
+                                            files: false,
+                                            directories: true,
+                                            multiple: false,
+                                            prompt: Some("Select output folder".into()),
+                                        };
+                                        let rx = cx.prompt_for_paths(options);
+                                        cx.spawn(async move |this, cx| {
+                                            if let Ok(Ok(Some(selected))) = rx.await {
+                                                if let Some(dir) = selected.into_iter().next() {
+                                                    let _ = this.update(cx, |this, cx| {
+                                                        this.ytdlp.set_output_dir(dir);
+                                                        cx.notify();
+                                                    });
+                                                }
+                                            }
+                                        })
+                                        .detach();
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(14.))
+                            .child(
+                                crate::components::checkbox::render(
+                                    "ytdlp-opt-restrict",
+                                    "ASCII filenames",
+                                    snap.options.restrict_filenames,
+                                    &theme,
+                                )
+                                .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                    this.ytdlp.update_options(|o| {
+                                        o.restrict_filenames = !o.restrict_filenames;
+                                    });
+                                    cx.notify();
+                                })),
+                            )
+                            .child(
+                                crate::components::checkbox::render(
+                                    "ytdlp-opt-overwrite",
+                                    "Overwrite existing files",
+                                    snap.options.overwrite_existing,
+                                    &theme,
+                                )
+                                .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                    this.ytdlp.update_options(|o| {
+                                        o.overwrite_existing = !o.overwrite_existing;
+                                    });
+                                    cx.notify();
+                                })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .text_size(px(10.))
+                                    .text_color(theme.muted)
+                                    .child("Encoding:"),
+                            )
+                            .children(crate::modules::ytdlp::OUTPUT_ENCODINGS.iter().enumerate().map(
+                                |(idx, enc)| {
+                                    let active = snap.options.encoding == *enc;
+                                    let enc_owned = (*enc).to_string();
+                                    div()
+                                        .id(("ytdlp-opt-enc", idx))
+                                        .role(Role::Button)
+                                        .cursor_pointer()
+                                        .px(px(8.))
+                                        .h(px(22.))
+                                        .flex()
+                                        .items_center()
+                                        .bg(if active {
+                                            theme.accent_bg()
+                                        } else {
+                                            theme.surface
+                                        })
+                                        .text_size(px(10.))
+                                        .text_color(if active { theme.accent } else { theme.muted })
+                                        .child(*enc)
+                                        .on_click(cx.listener(
+                                            move |this, _: &ClickEvent, _window, cx| {
+                                                let val = enc_owned.clone();
+                                                this.ytdlp.update_options(|o| o.encoding = val);
+                                                cx.notify();
+                                            },
+                                        ))
+                                },
+                            )),
+                    ),
             )
             .child(
                 div()
@@ -8442,13 +9399,15 @@ impl AppView {
                             widgets::icon_button(
                                 "ytdlp-footer-refresh",
                                 Icon::RefreshCw,
-                                "Refresh",
+                                crate::i18n::t(lang, "common.refresh"),
                                 &theme,
                             )
-                            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                                this.ytdlp.refresh_binary();
-                                cx.notify();
-                            })),
+                            .on_click(cx.listener(
+                                |this, _: &ClickEvent, _window, cx| {
+                                    this.ytdlp.refresh_binary();
+                                    cx.notify();
+                                },
+                            )),
                         )
                         .child(
                             div()
@@ -8465,8 +9424,15 @@ impl AppView {
                                 .font_weight(FontWeight::MEDIUM)
                                 .child(action_label)
                                 .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                                    this.ytdlp.trigger_self_update();
-                                    cx.notify();
+                                    let lang = this.settings.language;
+                                    this.open_confirm_dialog(
+                                        DialogKind::InstallYtDlpTools,
+                                        "dialog.ytdlp_tools.title",
+                                        crate::i18n::t(lang, "dialog.ytdlp_tools.body").to_string(),
+                                        "dialog.ytdlp_tools.confirm",
+                                        false,
+                                        cx,
+                                    );
                                 })),
                         )
                         .into_any_element(),
@@ -8666,18 +9632,26 @@ impl AppView {
         column = column.child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
+                .gap(px(8.))
                 .child(
-                    div().text_size(px(12.)).text_color(theme.muted).child(
-                        crate::i18n::t(lang, "notifications.summary")
-                            .replacen("{}", &self.notifications.len().to_string(), 1)
-                            .replacen("{}", &self.unread_notification_count().to_string(), 1),
-                    ),
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .text_size(px(12.))
+                        .text_color(theme.muted)
+                        .child(
+                            crate::i18n::t(lang, "notifications.summary")
+                                .replacen("{}", &self.notifications.len().to_string(), 1)
+                                .replacen("{}", &self.unread_notification_count().to_string(), 1),
+                        ),
                 )
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .gap(px(6.))
                         .child(
@@ -8707,8 +9681,16 @@ impl AppView {
                             .when(self.notifications.is_empty(), |style| style.opacity(0.5))
                             .on_click(cx.listener(
                                 |this, _: &ClickEvent, _window, cx| {
-                                    this.clear_notifications();
-                                    cx.notify();
+                                    let lang = this.settings.language;
+                                    this.open_confirm_dialog(
+                                        DialogKind::ClearNotifications,
+                                        "dialog.clear_notifications.title",
+                                        crate::i18n::t(lang, "dialog.clear_notifications.body")
+                                            .to_string(),
+                                        "common.clear",
+                                        true,
+                                        cx,
+                                    );
                                 },
                             )),
                         ),
@@ -9033,8 +10015,16 @@ impl AppView {
                         &theme,
                     )
                     .on_click(cx.listener(
-                        |this, _: &ClickEvent, window, cx| {
-                            this.account_logout(window, cx);
+                        |this, _: &ClickEvent, _window, cx| {
+                            let lang = this.settings.language;
+                            this.open_confirm_dialog(
+                                DialogKind::AccountLogout,
+                                "dialog.logout.title",
+                                crate::i18n::t(lang, "dialog.logout.body").to_string(),
+                                "dialog.logout.confirm",
+                                true,
+                                cx,
+                            );
                         },
                     )),
                 ),
@@ -9141,7 +10131,6 @@ fn screen_icon(screen: Screen) -> Icon {
         Screen::DataManager => Icon::HardDrive,
         Screen::WindowsCare => Icon::Wrench,
         Screen::LicenseCenter => Icon::ShieldCheck,
-        Screen::Downloads => Icon::Download,
         Screen::YtDlp => Icon::Rocket,
         Screen::Updates => Icon::RefreshCw,
         Screen::Resources => Icon::FolderOpen,
@@ -9190,17 +10179,6 @@ fn task_progress(status: &crate::services::task::TaskState) -> f32 {
     }
 }
 
-fn download_status_color(status: crate::services::download::DownloadStatus, theme: &Theme) -> Hsla {
-    match status {
-        crate::services::download::DownloadStatus::Queued => theme.muted,
-        crate::services::download::DownloadStatus::Downloading => theme.accent,
-        crate::services::download::DownloadStatus::Paused => theme.warning,
-        crate::services::download::DownloadStatus::Completed => theme.success,
-        crate::services::download::DownloadStatus::Failed => theme.danger,
-        crate::services::download::DownloadStatus::Canceled => theme.muted,
-    }
-}
-
 fn update_phase_color(phase: UpdatePhase, theme: &Theme) -> Hsla {
     match phase {
         UpdatePhase::Idle | UpdatePhase::UpToDate | UpdatePhase::Deferred => theme.muted,
@@ -9224,14 +10202,14 @@ fn segment_button(
     label: impl Into<SharedString>,
     active: bool,
     theme: &Theme,
-) -> gpui::Stateful<gpui::Div> {
+) -> gpui_kit::component::button::Button {
     form::segment_button(id, label, active, theme)
 }
 
 fn setting_switch_row(
     title: impl Into<SharedString>,
     description: impl Into<SharedString>,
-    switch: gpui::Stateful<gpui::Div>,
+    switch: impl IntoElement,
     theme: &Theme,
 ) -> impl IntoElement {
     let theme = *theme;
@@ -9271,141 +10249,18 @@ fn task_job_actions(
         crate::services::task::TaskState::Queued
         | crate::services::task::TaskState::Running { .. } => {
             actions = actions.child(
-                widgets::ghost_button(
+                widgets::icon_button(
                     ("task-cancel", id),
+                    Icon::X,
                     crate::i18n::t(lang, "common.cancel"),
                     &theme,
                 )
                 .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                    this.task_cancel(id, cx);
+                    this.open_cancel_task_dialog(id, cx);
                 })),
             );
         }
         _ => {}
-    }
-    actions
-}
-
-fn download_job_actions(
-    status: crate::services::download::DownloadStatus,
-    id: u64,
-    lang: Language,
-    theme: &Theme,
-    cx: &mut Context<AppView>,
-) -> impl IntoElement {
-    let theme = *theme;
-    let simulated_error = crate::i18n::t(lang, "downloads.simulated_error").to_string();
-    let mut actions = div().flex().items_center().gap(px(6.));
-    match status {
-        crate::services::download::DownloadStatus::Downloading => {
-            actions = actions
-                .child(
-                    widgets::secondary_button(
-                        ("download-pause", id),
-                        crate::i18n::t(lang, "common.pause"),
-                        &theme,
-                    )
-                    .on_click(cx.listener(
-                        move |this, _: &ClickEvent, _window, cx| {
-                            this.downloads_action(cx, move |queue| queue.pause(id));
-                        },
-                    )),
-                )
-                .child(
-                    widgets::ghost_button(
-                        ("download-fail", id),
-                        crate::i18n::t(lang, "common.simulate_failure"),
-                        &theme,
-                    )
-                    .on_click(cx.listener(
-                        move |this, _: &ClickEvent, _window, cx| {
-                            let error = simulated_error.clone();
-                            this.downloads_action(cx, move |queue| queue.fail(id, &error));
-                        },
-                    )),
-                )
-                .child(
-                    widgets::ghost_button(
-                        ("download-cancel", id),
-                        crate::i18n::t(lang, "common.cancel"),
-                        &theme,
-                    )
-                    .on_click(cx.listener(
-                        move |this, _: &ClickEvent, _window, cx| {
-                            this.downloads_action(cx, move |queue| queue.cancel(id));
-                        },
-                    )),
-                );
-        }
-        crate::services::download::DownloadStatus::Queued => {
-            actions = actions
-                .child(
-                    widgets::ghost_button(
-                        ("download-fail", id),
-                        crate::i18n::t(lang, "common.simulate_failure"),
-                        &theme,
-                    )
-                    .on_click(cx.listener(
-                        move |this, _: &ClickEvent, _window, cx| {
-                            let error = simulated_error.clone();
-                            this.downloads_action(cx, move |queue| queue.fail(id, &error));
-                        },
-                    )),
-                )
-                .child(
-                    widgets::ghost_button(
-                        ("download-cancel", id),
-                        crate::i18n::t(lang, "common.cancel"),
-                        &theme,
-                    )
-                    .on_click(cx.listener(
-                        move |this, _: &ClickEvent, _window, cx| {
-                            this.downloads_action(cx, move |queue| queue.cancel(id));
-                        },
-                    )),
-                );
-        }
-        crate::services::download::DownloadStatus::Paused => {
-            actions = actions
-                .child(
-                    widgets::secondary_button(
-                        ("download-resume", id),
-                        crate::i18n::t(lang, "common.resume"),
-                        &theme,
-                    )
-                    .on_click(cx.listener(
-                        move |this, _: &ClickEvent, _window, cx| {
-                            this.downloads_action(cx, move |queue| queue.resume(id));
-                        },
-                    )),
-                )
-                .child(
-                    widgets::ghost_button(
-                        ("download-cancel", id),
-                        crate::i18n::t(lang, "common.cancel"),
-                        &theme,
-                    )
-                    .on_click(cx.listener(
-                        move |this, _: &ClickEvent, _window, cx| {
-                            this.downloads_action(cx, move |queue| queue.cancel(id));
-                        },
-                    )),
-                );
-        }
-        crate::services::download::DownloadStatus::Failed
-        | crate::services::download::DownloadStatus::Canceled => {
-            actions = actions.child(
-                widgets::secondary_button(
-                    ("download-retry", id),
-                    crate::i18n::t(lang, "common.retry"),
-                    &theme,
-                )
-                .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                    this.downloads_action(cx, move |queue| queue.retry(id));
-                })),
-            );
-        }
-        crate::services::download::DownloadStatus::Completed => {}
     }
     actions
 }
@@ -9435,6 +10290,7 @@ fn progress_row(
                 .child(status.into()),
         )
         .child(crate::components::widgets::progress_bar(
+            "progress-row",
             progress,
             color,
             theme.surface,

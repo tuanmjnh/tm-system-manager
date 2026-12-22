@@ -26,17 +26,18 @@ Unit tests must not write to the system temp directory (it may be read-only in s
 
 ## Manual UI acceptance checklist (not automated)
 
-- Window opens at 1280x820 with minimum 980x640; titlebar drag works (macOS/Linux).
+- Window opens at 1280x820 with minimum 980x640; resizing below 1120px collapses the expanded sidebar to the icon rail and widens back above it; content padding shrinks and overlay widths stay inside the window; titlebar drag works (macOS/Linux).
 - Sidebar navigation and `Ctrl/Cmd+1..6` switch all six screens; active item highlighted.
 - Theme switch (System/Light/Dark) redraws immediately and persists to `settings.json`; light/dark persists after restart.
 - Downloads: `Ctrl/Cmd+L` focuses URL input; invalid URL shows inline error; valid URL enqueues; concurrency selector changes active slots; pause/resume/cancel/retry buttons follow state rules; removing finished jobs works.
 - Batch jobs tick to completion; pause/resume/cancel/retry work.
 - Updates: Check now → Checking → UpdateAvailable/UpToDate; Defer, Download, Verify, confirm-install dialog, Installing → Relaunching (simulated); failure states rebuild. Auto-check toggle triggers a check on next launch; auto-download toggle starts download when an update is available.
 - Resources: CPU/memory cards/chart update every second (demo values, labelled as such); storage slideover opens from sidebar, Preview cleanup shows entries, confirm dialog executes cleanup and shows report.
-- Components: buttons, badges, cards, switch, tabs/segmented controls, text input editing/selection/clipboard, dialog, slideover, popover, tooltip, toast, progress bars.
+- Components: gpui-kit buttons/badges/cards/switches/checkboxes/alerts/tooltips/kbd, text input editing/selection/clipboard, dialog, slideover, popover, progress bars.
+- Notifications: gpui-kit notification stack shows for async results and errors; changing a setting (theme, accent, switch, channel) saves silently with no notification; the Settings slideover Save closes silently.
 - Dialog/slideover: backdrop click and `Esc` close; focus returns to root; inner clicks do not close. Note Tab can leave the overlay (no focus trap in GPUI 0.3.0).
 - Popover closes on outside click.
-- Toasts auto-expire after 8 seconds and can be dismissed.
+- Notifications auto-dismiss after the gpui-kit default lifetime and can be dismissed.
 
 ## Resource and disk
 

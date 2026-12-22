@@ -62,7 +62,11 @@ pub fn render(props: BasePageProps, theme: &Theme, body: impl IntoElement) -> im
                 .flex_col()
                 .gap(px(Spacing::SM))
                 .when(has_crumbs, |this| {
-                    this.child(breadcrumb::render("page-breadcrumb", props.breadcrumbs, theme))
+                    this.child(breadcrumb::render(
+                        "page-breadcrumb",
+                        props.breadcrumbs,
+                        theme,
+                    ))
                 })
                 .child(page_header::render(
                     props.title,
@@ -71,7 +75,14 @@ pub fn render(props: BasePageProps, theme: &Theme, body: impl IntoElement) -> im
                     props.header_actions,
                 )),
         )
-        .child(div().w_full().flex().flex_col().gap(px(Spacing::LG)).child(body))
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(Spacing::LG))
+                .child(body),
+        )
         .when_some(props.footer, |this, footer_el| {
             this.child(
                 div()

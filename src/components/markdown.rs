@@ -275,7 +275,12 @@ fn render_block(block: Block, theme: &Theme) -> gpui::AnyElement {
                             .text_color(theme.muted)
                             .child("•"),
                     )
-                    .child(div().flex_1().min_w(px(0.)).child(inline_text(&item, theme)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(inline_text(&item, theme)),
+                    )
             }))
             .into_any_element(),
         Block::Ordered(items) => div()
@@ -298,7 +303,12 @@ fn render_block(block: Block, theme: &Theme) -> gpui::AnyElement {
                             .text_color(theme.muted)
                             .child(format!("{}.", index + 1)),
                     )
-                    .child(div().flex_1().min_w(px(0.)).child(inline_text(&item, theme)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(inline_text(&item, theme)),
+                    )
             }))
             .into_any_element(),
         Block::Quote(text) => div()
@@ -380,10 +390,7 @@ let x = 1;
             blocks[2],
             Block::Bullets(vec!["First".into(), "Second".into()])
         );
-        assert_eq!(
-            blocks[3],
-            Block::Ordered(vec!["One".into(), "Two".into()])
-        );
+        assert_eq!(blocks[3], Block::Ordered(vec!["One".into(), "Two".into()]));
         assert_eq!(blocks[4], Block::Quote("Note".into()));
         assert_eq!(blocks[5], Block::Rule);
         assert_eq!(blocks[6], Block::Code("let x = 1;".into()));

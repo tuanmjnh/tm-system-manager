@@ -1,6 +1,6 @@
 use gpui::{
-    deferred, div, prelude::*, px, AnyElement, App, ClickEvent, MouseButton, MouseDownEvent,
-    ScrollHandle, SharedString, Window,
+    deferred, div, prelude::*, px, relative, AnyElement, App, ClickEvent, MouseButton,
+    MouseDownEvent, ScrollHandle, SharedString, Window,
 };
 
 use super::icons::Icon;
@@ -35,6 +35,7 @@ pub fn panel(
         .role(gpui::Role::Complementary)
         .aria_label(title.clone())
         .w(px(420.))
+        .max_w(relative(0.94))
         .h_full()
         .bg(theme.panel)
         .border_1()

@@ -160,15 +160,24 @@ impl Default for PortPreferences {
 }
 
 fn default_dev_range() -> PortRange {
-    PortRange { start: 30000, end: 30999 }
+    PortRange {
+        start: 30000,
+        end: 30999,
+    }
 }
 
 fn default_staging_range() -> PortRange {
-    PortRange { start: 31000, end: 31999 }
+    PortRange {
+        start: 31000,
+        end: 31999,
+    }
 }
 
 fn default_prod_range() -> PortRange {
-    PortRange { start: 32000, end: 32999 }
+    PortRange {
+        start: 32000,
+        end: 32999,
+    }
 }
 
 /// Loopback by default; LAN and public binding are explicit opt-ins the app never picks for you.
@@ -234,7 +243,10 @@ impl GlobalSettings {
                 &RUNTIME_LIMITS.max_concurrent_builds,
             ));
         }
-        if !RUNTIME_LIMITS.log_tail_lines.contains(&runtime.log_tail_lines) {
+        if !RUNTIME_LIMITS
+            .log_tail_lines
+            .contains(&runtime.log_tail_lines)
+        {
             problems.push(describe(
                 "logTailLines",
                 runtime.log_tail_lines,

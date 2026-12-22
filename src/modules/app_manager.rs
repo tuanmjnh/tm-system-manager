@@ -106,14 +106,14 @@ impl AppManagerSnapshot {
         };
 
         let _settings: Option<GlobalSettings> = match &set_path {
-            Some(path) => match load_settings(path) {
+            Some(path) if path.exists() => match load_settings(path) {
                 Ok(settings) => Some(settings),
                 Err(err) => {
                     errors.push(format!("settings: {err}"));
                     None
                 }
             },
-            None => None,
+            _ => None,
         };
 
         Self {

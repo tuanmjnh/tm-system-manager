@@ -369,11 +369,7 @@ impl Render for TextArea {
             .rounded(theme.r(6.))
             .bg(theme.input_bg)
             .border_1()
-            .border_color(if focused {
-                theme.accent
-            } else {
-                theme.border
-            })
+            .border_color(if focused { theme.accent } else { theme.border })
             .flex()
             .flex_col()
             .gap(px(2.))
@@ -393,11 +389,7 @@ impl Render for TextArea {
                     .min_w(px(0.))
                     .when(all_selected, |el| el.bg(theme.accent_bg()))
                     .text_color(if is_empty { theme.muted } else { theme.text })
-                    .child(if show_caret {
-                        format!("{text}|")
-                    } else {
-                        text
-                    })
+                    .child(if show_caret { format!("{text}|") } else { text })
             }));
 
         div()

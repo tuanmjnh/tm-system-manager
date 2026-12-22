@@ -30,6 +30,7 @@ pub fn render(
                 .flex_1()
                 .child(
                     div()
+                        .truncate()
                         .text_size(px(20.))
                         .font_weight(FontWeight::BOLD)
                         .text_color(theme.text)
@@ -38,6 +39,7 @@ pub fn render(
                 .when_some(subtitle, |this, subtitle| {
                     this.child(
                         div()
+                            .truncate()
                             .text_size(px(12.))
                             .text_color(theme.muted)
                             .child(subtitle),
@@ -47,9 +49,10 @@ pub fn render(
         .when_some(actions, |this, actions_el| {
             this.child(
                 div()
-                    .flex_none()
                     .flex()
+                    .flex_wrap()
                     .items_center()
+                    .justify_end()
                     .gap(px(Spacing::SM))
                     .child(actions_el),
             )

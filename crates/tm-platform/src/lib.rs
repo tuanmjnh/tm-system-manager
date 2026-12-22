@@ -4,9 +4,9 @@ mod native;
 mod path_dialog;
 
 pub use native::NativePlatform;
-pub use path_dialog::{PathDialog, PathDialogResult, null_path_dialog};
 #[cfg(feature = "rfd")]
 pub use path_dialog::default_path_dialog;
+pub use path_dialog::{PathDialog, PathDialogResult, null_path_dialog};
 
 use std::path::PathBuf;
 

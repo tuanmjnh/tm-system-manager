@@ -1,9 +1,8 @@
 //! Reusable form row helpers (switch row, segmented option button, slider row).
 
-use gpui::{
-    div, prelude::*, px, App, ElementId, FontWeight, IntoElement, Role, SharedString, Stateful,
-    Window,
-};
+use gpui::{div, prelude::*, px, App, ElementId, FontWeight, IntoElement, SharedString, Window};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::Sizable as _;
 
 use super::theme::{Spacing, Theme};
 use super::widgets;
@@ -44,47 +43,19 @@ pub fn setting_switch_row(
         .child(control)
 }
 
-/// Compact selectable button for segmented controls.
+/// Compact selectable button for segmented controls, built on gpui-kit `Button`.
 pub fn segment_button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     active: bool,
-    theme: &Theme,
-) -> Stateful<gpui::Div> {
-    let theme = *theme;
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_selected(active)
-        .flex()
-        .items_center()
-        .justify_center()
-        .h(px(30.))
-        .px(px(12.))
-        .rounded(theme.r(8.))
-        .border_1()
-        .text_size(px(12.))
-        .font_weight(FontWeight::MEDIUM)
-        .cursor_pointer()
-        .when(active, |style| {
-            style
-                .bg(theme.accent)
-                .border_color(theme.accent)
-                .text_color(theme.on_accent)
-                .hover(move |style| {
-                    style
-                        .bg(theme.accent_hover)
-                        .border_color(theme.accent_hover)
-                })
-        })
-        .when(!active, |style| {
-            style
-                .bg(theme.surface)
-                .border_color(theme.border_strong)
-                .text_color(theme.text)
-                .hover(move |style| style.bg(theme.surface_hover))
-        })
-        .child(label.into())
+    _theme: &Theme,
+) -> Button {
+    let button = Button::new(id).small().label(label).aria_selected(active);
+    if active {
+        button.primary()
+    } else {
+        button.outline()
+    }
 }
 
 /// Label + live value readout above a full-width draggable `widgets::slider`.

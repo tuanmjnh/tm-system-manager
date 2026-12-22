@@ -6,11 +6,13 @@ GPUI 0.3 exposes a consistent `WindowOptions` model, but titlebar drag is not eq
 
 Configured window:
 - Initial bounds: centered 1280x820 (`WindowBounds::Windowed`), minimum 980x640.
-- Title: `TM GPUI Desktop`.
+- Window is opened through `gpui_kit::open_window`, which wraps `AppView` in the kit `Root` (hosts notifications and kit layers).
+- Title: `TM System Manager`.
 - Quit mode: `QuitMode::LastWindowClosed`.
 - Startup failure is logged via `TaskExt::detach_and_log_err(cx)` instead of silently dropping the window task.
 
-All platforms share one theme-aware `titlebar::render(app, theme, lang, maximized, notification_count)` bar (42px): brand + title/version drag region on the left, Search / Notifications (unread badge) / Settings / Account actions, then minimize / maximize-or-restore / close controls. Colors come from `Theme` (light/dark mode + accent color). Right-click on the drag region opens the titlebar context menu (Minimize / Maximize or Restore / Close).
+All platforms share one theme-aware `titlebar::render(app, theme, lang, maximized, notification_count, page_title, sidebar_mode, close_hovered)` bar (42px): brand + page-title drag region on the left, Search / Notifications (unread badge) / Settings / Account actions, then minimize / maximize-or-restore / close controls. Icon buttons show tooltips; the page title truncates. Colors come from `Theme` (light/dark mode + accent color). Right-click on the drag region opens the titlebar context menu (Minimize / Maximize or Restore / Close).
+- On compact windows (< 1120px) the titlebar receives the effective sidebar mode, so its brand region narrows to the 64px rail.
 
 ### Windows
 - Hides the native titlebar via `appears_transparent: true`; the app draws the shared 42px titlebar.

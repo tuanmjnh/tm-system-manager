@@ -68,6 +68,113 @@ const fn hsla_pct(h: f32, s: f32, l: f32, a: f32) -> Hsla {
     hsla(h / 360., s / 100., l / 100., a)
 }
 
+/// Mirror the app's design tokens into the gpui-kit global theme so gpui-kit
+/// components (inputs, notifications, buttons, scrollbars) match the app.
+pub fn sync_kit(theme: &Theme, cx: &mut gpui::App) {
+    use gpui_kit::component::theme::{Theme as KitTheme, ThemeMode as KitMode};
+
+    let mode = if theme.dark {
+        KitMode::Dark
+    } else {
+        KitMode::Light
+    };
+    if KitTheme::global(cx).mode != mode {
+        KitTheme::change(mode, None, cx);
+    }
+    let theme = *theme;
+    KitTheme::update(cx, |kit| {
+        let c = &mut kit.colors;
+        c.background = theme.bg;
+        c.foreground = theme.text;
+        c.border = theme.border_strong;
+        c.muted = theme.surface;
+        c.muted_foreground = theme.muted;
+        c.accent = theme.accent;
+        c.accent_foreground = theme.on_accent;
+        c.primary = theme.accent;
+        c.primary_hover = theme.accent_hover;
+        c.primary_active = theme.accent_hover;
+        c.primary_foreground = theme.on_accent;
+        // gpui-kit Button reads its own component tokens; keep them in step
+        // with the app palette, or kit buttons fall back to kit defaults.
+        c.button = theme.surface;
+        c.button_hover = theme.surface_hover;
+        c.button_active = theme.surface_hover;
+        c.button_foreground = theme.text;
+        c.button_primary = theme.accent;
+        c.button_primary_hover = theme.accent_hover;
+        c.button_primary_active = theme.accent_hover;
+        c.button_primary_foreground = theme.on_accent;
+        c.button_secondary = theme.surface;
+        c.button_secondary_hover = theme.surface_hover;
+        c.button_secondary_active = theme.surface_hover;
+        c.button_secondary_foreground = theme.text;
+        c.button_danger = theme.danger;
+        c.button_danger_hover = theme.danger.opacity(0.9);
+        c.button_danger_active = theme.danger.opacity(0.85);
+        c.button_danger_foreground = theme.on_accent;
+        c.button_success = theme.success;
+        c.button_success_hover = theme.success.opacity(0.9);
+        c.button_success_active = theme.success.opacity(0.85);
+        c.button_success_foreground = theme.on_accent;
+        c.button_warning = theme.warning;
+        c.button_warning_hover = theme.warning.opacity(0.9);
+        c.button_warning_active = theme.warning.opacity(0.85);
+        c.button_warning_foreground = theme.on_accent;
+        c.button_info = theme.accent;
+        c.button_info_hover = theme.accent_hover;
+        c.button_info_active = theme.accent_hover;
+        c.button_info_foreground = theme.on_accent;
+        c.input = theme.input_bg;
+        c.popover = theme.surface;
+        c.popover_foreground = theme.text;
+        c.danger = theme.danger;
+        c.danger_foreground = theme.on_accent;
+        c.danger_hover = theme.danger.opacity(0.9);
+        c.danger_active = theme.danger.opacity(0.85);
+        c.success = theme.success;
+        c.success_foreground = theme.on_accent;
+        c.warning = theme.warning;
+        c.warning_foreground = theme.on_accent;
+        c.ring = theme.accent;
+        c.secondary = theme.surface;
+        c.secondary_foreground = theme.text;
+        c.secondary_hover = theme.surface_hover;
+        c.secondary_active = theme.surface_hover;
+        c.overlay = theme.scrim;
+        c.list = theme.surface;
+        c.list_hover = theme.surface_hover;
+        c.list_active = theme.accent_bg();
+        c.list_active_border = theme.accent;
+        c.list_head = theme.panel;
+        c.sidebar = theme.panel;
+        c.sidebar_border = theme.border;
+        c.sidebar_foreground = theme.text;
+        c.sidebar_accent = theme.surface_hover;
+        c.sidebar_accent_foreground = theme.text;
+        c.title_bar = theme.panel;
+        c.title_bar_border = theme.border;
+        c.status_bar = theme.panel;
+        c.status_bar_border = theme.border;
+        c.progress_bar = theme.accent;
+        c.switch = theme.accent;
+        c.switch_thumb = theme.on_accent;
+        c.slider_bar = theme.accent;
+        c.slider_thumb = theme.accent;
+        c.selection = theme.accent_bg();
+        c.caret = theme.accent;
+        c.scrollbar = Hsla::transparent_black();
+        c.scrollbar_thumb = theme.muted.opacity(0.35);
+        c.scrollbar_thumb_hover = theme.muted.opacity(0.6);
+        kit.radius = theme.r(8.);
+        kit.radius_lg = theme.r(12.);
+        kit.shadow = theme.shadows_enabled;
+        // The app draws its own 40px titlebar, so keep toasts below it instead
+        // of covering the window controls.
+        kit.notification.margins.top = px(super::titlebar::HEIGHT + 8.);
+    });
+}
+
 impl Theme {
     pub fn for_mode(mode: ThemeMode, system_dark: bool) -> Self {
         let dark = match mode {

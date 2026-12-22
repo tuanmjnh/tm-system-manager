@@ -15,6 +15,34 @@ use crate::services::settings::{Language, SidebarMode};
 /// Height of the shared custom titlebar.
 pub const HEIGHT: f32 = 42.;
 
+/// Maximize the window, or restore it when it is already maximized.
+///
+/// GPUI 0.3 `zoom_window()` only maximizes on Windows, so a second click on
+/// the maximize button would not restore the window. On Windows we ask the
+/// OS to restore directly; other platforms toggle through `zoom_window()`.
+pub fn toggle_maximize(window: &mut gpui::Window) {
+    #[cfg(target_os = "windows")]
+    if window.is_maximized() {
+        use raw_window_handle::RawWindowHandle;
+
+        #[link(name = "user32")]
+        extern "system" {
+            fn ShowWindowAsync(hwnd: *mut core::ffi::c_void, cmd: i32) -> i32;
+        }
+
+        if let Ok(handle) = raw_window_handle::HasWindowHandle::window_handle(window) {
+            if let RawWindowHandle::Win32(win32) = handle.as_raw() {
+                // SW_RESTORE = 9
+                unsafe {
+                    ShowWindowAsync(win32.hwnd.get() as *mut core::ffi::c_void, 9);
+                }
+                return;
+            }
+        }
+    }
+    window.zoom_window();
+}
+
 fn titlebar_button(
     id: &'static str,
     icon_value: Icon,
@@ -186,6 +214,8 @@ pub fn render(
         .pl(px(6.))
         .child(
             div()
+                .min_w(px(0.))
+                .truncate()
                 .text_size(px(13.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.text)
@@ -254,62 +284,73 @@ pub fn render(
     // Bell button with unread badge.
     let bell_button = {
         let app = app.clone();
-        div()
-            .id("titlebar-notifications-btn")
-            .role(gpui::Role::Button)
-            .aria_label(bell_label)
-            .relative()
-            .size(px(32.))
-            .rounded(theme.r(8.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .hover(move |style| style.bg(theme.surface_hover))
-            .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
-                cx.stop_propagation()
-            })
-            .on_mouse_down(MouseButton::Right, |_event, _window, cx| {
-                cx.stop_propagation()
-            })
-            .on_click(move |_event, _window, cx| {
-                cx.stop_propagation();
-                app.update(cx, |this, cx| this.open_notifications_slideover(cx));
-            })
-            .child(icon(bell_icon, 15., theme.muted))
-            .children(unread_badge)
+        tooltip::attach(
+            div()
+                .id("titlebar-notifications-btn")
+                .role(gpui::Role::Button)
+                .aria_label(bell_label)
+                .relative()
+                .size(px(32.))
+                .rounded(theme.r(8.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(move |style| style.bg(theme.surface_hover))
+                .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
+                    cx.stop_propagation()
+                })
+                .on_mouse_down(MouseButton::Right, |_event, _window, cx| {
+                    cx.stop_propagation()
+                })
+                .on_click(move |_event, _window, cx| {
+                    cx.stop_propagation();
+                    app.update(cx, |this, cx| this.open_notifications_slideover(cx));
+                })
+                .child(icon(bell_icon, 15., theme.muted))
+                .children(unread_badge),
+            bell_label,
+        )
     };
 
-    let search_button =
+    let search_button = tooltip::attach(
         titlebar_button("titlebar-search-btn", search_icon, search_label, &theme, {
             let app = app.clone();
             move |_event, window, cx| {
                 app.update(cx, |this, cx| this.toggle_command_palette(window, cx));
             }
-        });
-    let settings_button = titlebar_button(
-        "titlebar-settings-btn",
-        settings_icon,
-        settings_label,
-        &theme,
-        {
-            let app = app.clone();
-            move |_event, _window, cx| {
-                app.update(cx, |this, cx| this.open_settings_slideover(cx));
-            }
-        },
+        }),
+        search_label,
     );
-    let account_button = titlebar_button(
-        "titlebar-account-btn",
-        account_icon,
+    let settings_button = tooltip::attach(
+        titlebar_button(
+            "titlebar-settings-btn",
+            settings_icon,
+            settings_label,
+            &theme,
+            {
+                let app = app.clone();
+                move |_event, _window, cx| {
+                    app.update(cx, |this, cx| this.open_settings_slideover(cx));
+                }
+            },
+        ),
+        settings_label,
+    );
+    let account_button = tooltip::attach(
+        titlebar_button(
+            "titlebar-account-btn",
+            account_icon,
+            account_label,
+            &theme,
+            {
+                let app = app.clone();
+                move |_event, _window, cx| {
+                    app.update(cx, |this, cx| this.open_account_popover(cx));
+                }
+            },
+        ),
         account_label,
-        &theme,
-        {
-            let app = app.clone();
-            move |_event, _window, cx| {
-                app.update(cx, |this, cx| this.open_account_popover(cx));
-            }
-        },
     );
 
     let close_icon_color = if close_hovered { white() } else { theme.muted };
@@ -405,7 +446,7 @@ pub fn render(
                             false,
                             theme.muted,
                             None,
-                            |window| window.zoom_window(),
+                            toggle_maximize,
                         ))
                         .child(window_control_button(
                             "window-close",

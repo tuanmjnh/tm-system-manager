@@ -181,7 +181,11 @@ pub fn create_snapshot(
     })?;
 
     let mut exclude = Vec::new();
-    for pattern in DEFAULT_EXCLUDES.iter().copied().chain(options.exclude.iter().map(String::as_str)) {
+    for pattern in DEFAULT_EXCLUDES
+        .iter()
+        .copied()
+        .chain(options.exclude.iter().map(String::as_str))
+    {
         let glob = Glob::new(pattern).map_err(|source| {
             TmError::Config(format!("invalid exclude pattern '{pattern}': {source}"))
         })?;
@@ -224,7 +228,8 @@ pub fn create_snapshot(
         .filter_entry(|entry| entry.depth() == 0 || !is_excluded(entry, &source, &exclude));
 
     for entry in walker {
-        let entry = entry.map_err(|source| TmError::Config(format!("cannot walk source: {source}")))?;
+        let entry =
+            entry.map_err(|source| TmError::Config(format!("cannot walk source: {source}")))?;
         if entry.depth() == 0 {
             continue;
         }
@@ -309,11 +314,7 @@ pub fn create_snapshot(
 
 /// Matches the entry's name or its path relative to the source root, so `node_modules`
 /// excludes the folder anywhere while `.env.*` only catches files.
-fn is_excluded(
-    entry: &walkdir::DirEntry,
-    source: &Path,
-    exclude: &[globset::GlobMatcher],
-) -> bool {
+fn is_excluded(entry: &walkdir::DirEntry, source: &Path, exclude: &[globset::GlobMatcher]) -> bool {
     let name = entry.file_name().to_string_lossy();
     let relative = entry
         .path()
@@ -392,8 +393,8 @@ mod tests {
         let dir = tempdir();
         let src = dir.path().join("src");
         write(&src, "a.txt", "x");
-        let err = create_snapshot(&src, &src.join("build-out"), &SnapshotOptions::default())
-            .unwrap_err();
+        let err =
+            create_snapshot(&src, &src.join("build-out"), &SnapshotOptions::default()).unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains("src") && msg.contains("build-out"), "{msg}");
     }
@@ -403,8 +404,12 @@ mod tests {
         let dir = tempdir();
         let src = dir.path().join("src");
         write(&src, "a.txt", "x");
-        let report =
-            create_snapshot(&src, &dir.path().join("staging"), &SnapshotOptions::default()).unwrap();
+        let report = create_snapshot(
+            &src,
+            &dir.path().join("staging"),
+            &SnapshotOptions::default(),
+        )
+        .unwrap();
         assert_eq!(report.file_count, 1);
     }
 
@@ -493,11 +498,11 @@ mod tests {
         let manifest: serde_json::Value =
             serde_json::from_slice(&fs::read(&report.manifest_path).unwrap()).unwrap();
         assert_eq!(manifest["schemaVersion"], 1);
-        assert_eq!(manifest["files"].as_array().unwrap().len(), report.file_count);
         assert_eq!(
-            manifest["files"][0]["sha256"].as_str().unwrap().len(),
-            64
+            manifest["files"].as_array().unwrap().len(),
+            report.file_count
         );
+        assert_eq!(manifest["files"][0]["sha256"].as_str().unwrap().len(), 64);
         assert_eq!(manifest["gitDirty"], true);
         assert!(manifest["gitCommit"].as_str().unwrap().len() >= 7);
         assert_eq!(report.file_count, 2);

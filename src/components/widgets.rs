@@ -3,12 +3,19 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{
-    div, point, prelude::*, px, relative, size, transparent_black, App, BorderStyle, Bounds,
-    Corners, DispatchPhase, Div, Edges, ElementId, FontWeight, Hsla, MouseButton, Role,
-    ScrollHandle, SharedString, Stateful, Window,
+    div, point, prelude::*, px, size, transparent_black, App, BorderStyle, Bounds, Corners,
+    DispatchPhase, Div, Edges, ElementId, Hsla, MouseButton, Role, ScrollHandle, SharedString,
+    Window,
 };
 
-use super::icons::{icon, Icon};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::progress::Progress;
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::tag::Tag;
+use gpui_kit::component::{Sizable as _, Size};
+
+use super::icons::Icon;
 use super::theme::Theme;
 
 pub fn format_bytes(bytes: u64) -> String {
@@ -394,168 +401,120 @@ fn slider_value_at(
     snapped.clamp(min, max)
 }
 
-fn base_button(id: impl Into<ElementId>, theme: &Theme) -> Stateful<Div> {
-    div()
-        .id(id)
-        .role(Role::Button)
-        .flex()
-        .items_center()
-        .justify_center()
-        .gap(px(6.))
-        .h(px(32.))
-        .px(px(12.))
-        .py(px(0.))
-        .rounded(theme.r(8.))
-        .border_1()
-        .text_size(px(12.))
-        .font_weight(FontWeight::MEDIUM)
-        .cursor_pointer()
-}
+// Buttons, switches and checkboxes come from gpui-kit. The app theme is mirrored
+// into the gpui-kit global theme by `theme::sync_kit`, so kit controls match the
+// active light/dark/accent palette without per-call color overrides.
 
-fn primary_style(id: impl Into<ElementId>, theme: &Theme) -> Stateful<Div> {
-    let theme = *theme;
-    base_button(id, &theme)
-        .bg(theme.accent)
-        .border_color(theme.accent)
-        .text_color(theme.on_accent)
-        .hover(move |s| s.bg(theme.accent_hover).border_color(theme.accent_hover))
-}
-
-fn secondary_style(id: impl Into<ElementId>, theme: &Theme) -> Stateful<Div> {
-    let theme = *theme;
-    base_button(id, &theme)
-        .bg(theme.surface)
-        .border_color(theme.border_strong)
-        .text_color(theme.text)
-        .hover(move |s| s.bg(theme.surface_hover))
-}
-
-fn ghost_style(id: impl Into<ElementId>, theme: &Theme) -> Stateful<Div> {
-    let theme = *theme;
-    base_button(id, &theme)
-        .bg(gpui::transparent_black())
-        .border_color(gpui::transparent_black())
-        .text_color(theme.muted)
-        .hover(move |s| s.bg(theme.surface_hover).text_color(theme.text))
-}
-
-fn danger_style(id: impl Into<ElementId>, theme: &Theme) -> Stateful<Div> {
-    let theme = *theme;
-    base_button(id, &theme)
-        .bg(theme.danger_bg())
-        .border_color(theme.danger)
-        .text_color(theme.danger)
-        .hover(move |s| s.bg(theme.danger).text_color(theme.on_accent))
-}
-
-pub fn button(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    theme: &Theme,
-) -> Stateful<Div> {
-    primary_style(id, theme).child(label.into())
+pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, _theme: &Theme) -> Button {
+    Button::new(id).primary().label(label)
 }
 
 pub fn button_with_icon(
     id: impl Into<ElementId>,
     icon_value: Icon,
     label: impl Into<SharedString>,
-    theme: &Theme,
-) -> Stateful<Div> {
-    primary_style(id, theme)
-        .child(icon(icon_value, 14., theme.on_accent))
-        .child(label.into())
+    _theme: &Theme,
+) -> Button {
+    Button::new(id)
+        .primary()
+        .icon(icon_value.name())
+        .label(label)
 }
 
 pub fn secondary_button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
-    theme: &Theme,
-) -> Stateful<Div> {
-    secondary_style(id, theme).child(label.into())
+    _theme: &Theme,
+) -> Button {
+    Button::new(id).secondary().label(label)
 }
 
 pub fn secondary_button_with_icon(
     id: impl Into<ElementId>,
     icon_value: Icon,
     label: impl Into<SharedString>,
-    theme: &Theme,
-) -> Stateful<Div> {
-    secondary_style(id, theme)
-        .child(icon(icon_value, 14., theme.text))
-        .child(label.into())
+    _theme: &Theme,
+) -> Button {
+    Button::new(id)
+        .secondary()
+        .icon(icon_value.name())
+        .label(label)
 }
 
 pub fn ghost_button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
-    theme: &Theme,
-) -> Stateful<Div> {
-    ghost_style(id, theme).child(label.into())
+    _theme: &Theme,
+) -> Button {
+    Button::new(id).ghost().label(label)
 }
 
 pub fn ghost_button_with_icon(
     id: impl Into<ElementId>,
     icon_value: Icon,
     label: impl Into<SharedString>,
-    theme: &Theme,
-) -> Stateful<Div> {
-    ghost_style(id, theme)
-        .child(icon(icon_value, 14., theme.muted))
-        .child(label.into())
+    _theme: &Theme,
+) -> Button {
+    Button::new(id).ghost().icon(icon_value.name()).label(label)
 }
 
 pub fn danger_button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
-    theme: &Theme,
-) -> Stateful<Div> {
-    danger_style(id, theme).child(label.into())
+    _theme: &Theme,
+) -> Button {
+    Button::new(id).danger().label(label)
 }
 
 pub fn danger_button_with_icon(
     id: impl Into<ElementId>,
     icon_value: Icon,
     label: impl Into<SharedString>,
-    theme: &Theme,
-) -> Stateful<Div> {
-    danger_style(id, theme)
-        .child(icon(icon_value, 14., theme.danger))
-        .child(label.into())
+    _theme: &Theme,
+) -> Button {
+    Button::new(id)
+        .danger()
+        .icon(icon_value.name())
+        .label(label)
 }
 
-/// Square icon-only button (32x32) used for compact toolbar actions.
+/// Square icon-only button (32x32) with tooltip and accessible label.
 pub fn icon_button(
     id: impl Into<ElementId>,
     icon_value: Icon,
     label: impl Into<SharedString>,
-    theme: &Theme,
-) -> Stateful<Div> {
-    let theme = *theme;
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label)
-        .size(px(32.))
-        .rounded(theme.r(8.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .hover(move |s| s.bg(theme.surface_hover))
-        .child(icon(icon_value, 15., theme.muted))
+    _theme: &Theme,
+) -> Button {
+    let label: SharedString = label.into();
+    Button::new(id)
+        .ghost()
+        .icon(icon_value.name())
+        .accessibility_label(label.clone())
+        .tooltip(label)
 }
 
-pub fn badge(label: impl Into<SharedString>, fg: Hsla, bg: Hsla, theme: &Theme) -> Div {
-    div()
-        .px(px(8.))
-        .py(px(2.))
-        .rounded(theme.r(999.))
-        .text_size(px(10.))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(fg)
-        .bg(bg)
-        .child(label.into())
+/// Filled icon-only button for a primary action, with tooltip and accessible label.
+pub fn primary_icon_button(
+    id: impl Into<ElementId>,
+    icon_value: Icon,
+    label: impl Into<SharedString>,
+    _theme: &Theme,
+) -> Button {
+    let label: SharedString = label.into();
+    Button::new(id)
+        .primary()
+        .icon(icon_value.name())
+        .accessibility_label(label.clone())
+        .tooltip(label)
+}
+
+/// Pill badge from gpui-kit `Tag` with caller-supplied foreground/background.
+pub fn badge(label: impl Into<SharedString>, fg: Hsla, bg: Hsla, _theme: &Theme) -> Tag {
+    let label: SharedString = label.into();
+    Tag::custom(bg, fg, fg.opacity(0.35))
+        .with_size(Size::Small)
+        .rounded_full()
+        .child(div().child(label))
 }
 
 pub fn card(theme: &Theme) -> Div {
@@ -573,84 +532,43 @@ pub fn card(theme: &Theme) -> Div {
         .shadow_2xs()
 }
 
-pub fn progress_bar(fraction: f32, color: Hsla, track: Hsla, theme: &Theme) -> Div {
+/// Linear progress bar from gpui-kit `Progress`. `fraction` is 0..=1.
+pub fn progress_bar(
+    id: impl Into<ElementId>,
+    fraction: f32,
+    color: Hsla,
+    _track: Hsla,
+    _theme: &Theme,
+) -> Progress {
     let fraction = if fraction.is_finite() {
         fraction.clamp(0.0, 1.0)
     } else {
         0.0
     };
-    let corner = theme.r(999.);
-    div().h(px(6.)).w_full().rounded(corner).bg(track).child(
-        div()
-            .h_full()
-            .w(relative(fraction))
-            .rounded(corner)
-            .bg(color),
-    )
+    Progress::new(id)
+        .with_size(Size::Small)
+        .value(fraction * 100.)
+        .color(color)
 }
 
-/// Checkbox-like toggle. The caller wires `on_click` to flip its own state.
-pub fn switch(id: impl Into<ElementId>, checked: bool, theme: &Theme) -> Stateful<Div> {
-    let theme = *theme;
-    let (track, knob) = if checked {
-        (theme.accent, theme.on_accent)
-    } else {
-        (theme.border_strong, theme.muted)
-    };
-    div()
-        .id(id)
-        .role(Role::CheckBox)
-        .flex()
-        .items_center()
-        .w(px(34.))
-        .h(px(18.))
-        .p(px(2.))
-        .rounded(theme.r(999.))
-        .bg(track)
-        .cursor_pointer()
-        .when(checked, |s| s.justify_end())
-        .child(div().size(px(14.)).rounded(theme.r(999.)).bg(knob))
+/// Toggle switch from gpui-kit. Controlled: the caller flips its own state in
+/// `on_click(&bool, &mut Window, &mut App)`.
+pub fn switch(id: impl Into<ElementId>, checked: bool, _theme: &Theme) -> Switch {
+    Switch::new(id).checked(checked)
 }
 
-/// Checkbox widget supporting checked and indeterminate states.
+/// Checkbox from gpui-kit supporting checked and indeterminate states.
 pub fn checkbox(
     id: impl Into<ElementId>,
     checked: bool,
     indeterminate: bool,
     aria_label: impl Into<SharedString>,
-    theme: &Theme,
-) -> Stateful<Div> {
-    let theme = *theme;
-    let active = checked || indeterminate;
-    div()
-        .id(id)
-        .role(Role::CheckBox)
-        .aria_selected(checked)
-        .aria_label(aria_label)
-        .size(px(16.))
-        .rounded(theme.r(4.))
-        .border_1()
-        .border_color(if active {
-            theme.accent
-        } else {
-            theme.border_strong
-        })
-        .bg(if active {
-            theme.accent
-        } else {
-            theme.input_bg
-        })
-        .flex()
-        .items_center()
-        .justify_center()
-        .flex_none()
-        .cursor_pointer()
-        .when(indeterminate, |s| {
-            s.child(icon(Icon::Minus, 11., theme.on_accent))
-        })
-        .when(checked && !indeterminate, |s| {
-            s.child(icon(Icon::Check, 11., theme.on_accent))
-        })
+    _theme: &Theme,
+) -> Checkbox {
+    Checkbox::new(id)
+        .checked(checked)
+        .indeterminate(indeterminate)
+        .accessibility_label(aria_label)
 }
 
 #[cfg(test)]

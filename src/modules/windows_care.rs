@@ -122,7 +122,7 @@ pub struct CleanupPreviewRow {
     pub exists: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct WindowsCareSnapshot {
     pub os: &'static str,
     pub arch: &'static str,

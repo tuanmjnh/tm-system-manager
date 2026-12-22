@@ -24,6 +24,18 @@ pub fn render(
         .border_color(theme.border)
         .text_size(px(10.))
         .text_color(theme.muted)
-        .child(status_line.into())
-        .child(widgets::truncate(storage_hint, 72))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .truncate()
+                .child(status_line.into()),
+        )
+        .child(
+            div()
+                .flex_none()
+                .max_w(px(420.))
+                .truncate()
+                .child(widgets::truncate(storage_hint, 72)),
+        )
 }

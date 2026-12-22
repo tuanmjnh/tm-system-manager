@@ -2,71 +2,54 @@
 
 ## Prerequisites
 
-- Rust stable toolchain (rustup).
+- Rust stable toolchain (`rustup`).
 - Visual Studio Build Tools with MSVC C++ toolchain (Windows).
 - Windows SDK (Windows).
+- External media tools (`yt-dlp.exe`, `ffmpeg.exe`, `ffprobe.exe`) are **not** bundled into the binary; download or configure them directly inside the app under **YouTube → yt-dlp Tools**.
 
-## Quick start
-
-```powershell
-cargo xtask doctor
-cargo xtask dev
-```
-
-Or on Windows:
+## Daily Dev Workflow
 
 ```powershell
-.\\scripts\\dev.cmd
+# Fast syntax/type check while editing
+cargo check --workspace
+
+# Run the desktop app (debug, incremental)
+cargo run
+
+# Auto-restart on file save (optional: cargo install cargo-watch)
+cargo watch -x "run -p tm-system-manager"
+
+# Quality gates
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace --quiet
 ```
 
-## Commands
+## Disk Size Optimization
+
+`Cargo.toml` is configured to keep `target/debug` small while preserving line numbers on crash:
+
+```toml
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+```
+
+Safe cleanup commands:
 
 ```powershell
-cargo xtask help
-cargo xtask doctor
-cargo xtask dev
-cargo xtask build
-cargo xtask build --release
-cargo xtask clean
-cargo xtask clean --dry-run
-cargo xtask tailwind
-cargo xtask icons
-cargo xtask package
-cargo xtask update-tool
-cargo xtask ci
+# Remove only debug artifacts while keeping target/release/tm-system-manager.exe
+Remove-Item -Recurse -Force target\debug
+
+# Remove the entire target/ directory
+cargo clean
 ```
 
-Windows `.cmd` wrappers are in `scripts/`.
+## Release Build
 
-## Output
-
-- Cargo output: `target/`
-- Release binary: `target/release/tm-system-manager.exe`
-- Packages: `dist/`
-
-## Cleaning
-
-`cargo xtask clean` removes only `target/`. It never touches source, assets, app data, or downloads.
-
-## Tailwind
-
-This GPUI project does not use Tailwind. `cargo xtask tailwind` reports that Tailwind is not configured and does nothing else.
-
-## Icons
-
-Run `cargo xtask icons` to generate `assets/icons/icon.ico` and `assets/icons/icon.png` from `assets/icons/icon-source.png`.
-
-## Packaging
-
-Run `cargo xtask package` to build a portable ZIP in `dist/`. If Inno Setup (`ISCC.exe`) is available, an installer is also built.
-
-## Code signing
-
-Code signing is optional and not configured by default. Release artifacts are unsigned unless you configure signing separately. No secrets are stored in the repository.
-
-## Troubleshooting
-
-- If `cargo` is not in `PATH`, install Rust via rustup.
-- No PowerShell Execution Policy change is required.
-- Run `cargo xtask doctor` to check prerequisites.
+```powershell
+cargo build --release
 ```
+
+Output: `target/release/tm-system-manager.exe` (Windows release launches without a console window).

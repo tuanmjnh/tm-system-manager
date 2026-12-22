@@ -1,5 +1,6 @@
 //! Hierarchical tree menu with expand/collapse, active selection, right-click
 //! context menu callback, and drag-and-drop reordering / reparenting.
+#![allow(clippy::type_complexity)]
 
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -93,7 +94,11 @@ fn remove_node(nodes: &mut Vec<TreeNode>, target_id: &str) -> Option<TreeNode> {
     None
 }
 
-fn insert_relative(nodes: &mut Vec<TreeNode>, target_id: &str, moving: TreeNode) -> Option<TreeNode> {
+fn insert_relative(
+    nodes: &mut Vec<TreeNode>,
+    target_id: &str,
+    moving: TreeNode,
+) -> Option<TreeNode> {
     if let Some(pos) = nodes.iter().position(|n| n.id == target_id) {
         nodes.insert(pos, moving);
         return None;
@@ -164,18 +169,14 @@ pub fn move_node(
     true
 }
 
-pub type TreeNodeCallback = Rc<dyn Fn(String, &mut Window, &mut App)>;
-pub type TreeMoveCallback = Rc<dyn Fn(String, String, &mut Window, &mut App)>;
-pub type TreeContextMenuCallback = Rc<dyn Fn(String, Point<Pixels>, &mut Window, &mut App)>;
-
 #[derive(Default)]
 pub struct TreeMenuCallbacks {
-    pub on_select: Option<TreeNodeCallback>,
-    pub on_toggle_expand: Option<TreeNodeCallback>,
+    pub on_select: Option<Rc<dyn Fn(String, &mut Window, &mut App)>>,
+    pub on_toggle_expand: Option<Rc<dyn Fn(String, &mut Window, &mut App)>>,
     /// Called with `(dragged_id, target_id)` on drop.
-    pub on_move: Option<TreeMoveCallback>,
+    pub on_move: Option<Rc<dyn Fn(String, String, &mut Window, &mut App)>>,
     /// Called with `(node_id, cursor_position)` on right-click.
-    pub on_context_menu: Option<TreeContextMenuCallback>,
+    pub on_context_menu: Option<Rc<dyn Fn(String, Point<Pixels>, &mut Window, &mut App)>>,
 }
 
 /// Render a recursive tree menu with optional drag-and-drop reorder.
