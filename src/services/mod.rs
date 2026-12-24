@@ -6,6 +6,7 @@ pub mod release_tool;
 pub mod resources;
 pub mod scratch;
 pub mod settings;
+pub mod shell;
 pub mod storage;
 pub mod task;
 pub mod trusted_key;

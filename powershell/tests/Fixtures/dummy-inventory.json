@@ -1,0 +1,106 @@
+{
+  "ScanId": "11111111-1111-1111-1111-111111111111",
+  "ScannedAt": "2026-12-10T08:00:00.0000000+07:00",
+  "DeviceIdentity": {
+    "DeviceId": "LOCAL:22222222-2222-2222-2222-222222222222",
+    "Source": "Local"
+  },
+  "Hardware": {
+    "ComputerName": "PC-TEST-01",
+    "Domain": "WORKGROUP",
+    "Manufacturer": "Dell Inc.",
+    "Model": "OptiPlex 7090",
+    "SystemUuid": "N/A",
+    "BaseboardManufacturer": "Dell Inc.",
+    "BaseboardModel": "0ABC12",
+    "BaseboardSerial": "TEST-SERIAL-0001"
+  },
+  "Os": {
+    "Caption": "Windows 11 Pro",
+    "Version": "10.0.22631",
+    "Build": "22631",
+    "Architecture": "64-bit"
+  },
+  "Windows": {
+    "ComputerName": "PC-TEST-01",
+    "Domain": "WORKGROUP",
+    "Manufacturer": "Dell Inc.",
+    "Model": "OptiPlex 7090",
+    "SystemUuid": "N/A",
+    "BaseboardManufacturer": "Dell Inc.",
+    "BaseboardModel": "0ABC12",
+    "BaseboardSerial": "TEST-SERIAL-0001",
+    "ProductName": "Windows 11 Pro",
+    "Version": "10.0.22631",
+    "Build": "22631",
+    "Architecture": "64-bit",
+    "LicenseStatus": 1,
+    "LicenseStatusText": "Activated",
+    "LicenseChannel": "Retail",
+    "LicenseName": "Windows(R) Operating System, RETAIL channel",
+    "LicenseDescription": "Windows(R) Operating System, RETAIL channel",
+    "PartialProductKey": "GGGGG",
+    "Keys": [
+      {
+        "KeySource": "InstalledRegistry",
+        "ProductName": "Windows 11 Pro",
+        "Description": "Retail",
+        "LicenseStatus": 1,
+        "PartialProductKey": "GGGGG",
+        "FullKeyAvailable": true,
+        "FullKey": "BBBBB-CCCCC-DDDDD-FFFFF-GGGGG",
+        "IsCurrentInstalledKey": true,
+        "MatchConfidence": "Exact",
+        "DetectionNotes": "Firmware (OA3) keys survive slmgr /upk; a registry key is not proof of the active license."
+      }
+    ]
+  },
+  "WindowsKeys": [
+    {
+      "KeySource": "InstalledRegistry",
+      "ProductName": "Windows 11 Pro",
+      "Description": "Retail",
+      "LicenseStatus": 1,
+      "PartialProductKey": "GGGGG",
+      "FullKeyAvailable": true,
+      "FullKey": "BBBBB-CCCCC-DDDDD-FFFFF-GGGGG",
+      "IsCurrentInstalledKey": true,
+      "MatchConfidence": "Exact",
+      "DetectionNotes": "Firmware (OA3) keys survive slmgr /upk; a registry key is not proof of the active license."
+    }
+  ],
+  "OfficeLicenses": [
+    {
+      "OfficeLicenseName": "Microsoft 365 Apps for enterprise",
+      "OfficeLicenseDescription": "RETAIL channel",
+      "OfficeLicenseStatus": "---LICENSED---",
+      "OfficeErrorCode": "0",
+      "OfficePartialProductKey": "ABCDE",
+      "OfficeSkuId": "11111111-2222-3333-4444-555555555555",
+      "OfficeProductName": "365 Apps for enterprise",
+      "OfficeProductId": "",
+      "FullKeyCandidate": "BBBBB-CCCCC-DDDDD-FFFFF-GGGGG",
+      "FullKeySource": "OfficeRegistration",
+      "FullKeyMatchStatus": "Ambiguous",
+      "OfficeInstallType": "ClickToRun",
+      "OfficeVersion": "16.0.17928.20156",
+      "OsppPath": "C:\\Program Files\\Microsoft Office\\root\\Office16\\ospp.vbs"
+    },
+    {
+      "OfficeLicenseName": "Office 16, OfficeProfessionalPlus2016",
+      "OfficeLicenseDescription": "RETAIL channel",
+      "OfficeLicenseStatus": "---OOB_GRACE---",
+      "OfficeErrorCode": "0x4004F00C",
+      "OfficePartialProductKey": "ABCDE",
+      "OfficeSkuId": "66666666-7777-8888-9999-000000000000",
+      "OfficeProductName": "ProfessionalPlus2016",
+      "OfficeProductId": "",
+      "FullKeyCandidate": "",
+      "FullKeySource": "",
+      "FullKeyMatchStatus": "Ambiguous",
+      "OfficeInstallType": "ClickToRun",
+      "OfficeVersion": "16.0.17928.20156",
+      "OsppPath": "C:\\Program Files\\Microsoft Office\\root\\Office16\\ospp.vbs"
+    }
+  ]
+}

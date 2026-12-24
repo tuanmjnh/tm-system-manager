@@ -115,11 +115,119 @@ pub fn measure_dir_size_bounded(root: &std::path::Path, max_files: usize) -> (u6
     (total, false)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QuickLaunchCommand {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub command: &'static str,
+}
+
+pub const QUICK_LAUNCH_WINCARE: [QuickLaunchCommand; 2] = [
+    QuickLaunchCommand {
+        id: "wincare-aio",
+        label: "TM-WinCare AIO (13 modules)",
+        command: "irm https://raw.githubusercontent.com/tuanmjnh/tm-system-manager/main/powershell/get.ps1 | iex",
+    },
+    QuickLaunchCommand {
+        id: "wincare-doh",
+        label: "TM-WinCare AIO (Cloudflare 1.1.1.1 DoH)",
+        command: "iex (curl.exe -s --doh-url https://1.1.1.1/dns-query https://raw.githubusercontent.com/tuanmjnh/tm-system-manager/main/powershell/dist/TM-WinCare-AIO.ps1 | Out-String)",
+    },
+];
+
+/// Launches an explicit user-approved PowerShell command in a visible terminal window.
+/// When `as_admin` is true, triggers a standard Windows UAC prompt via `-Verb RunAs`.
+pub fn open_powershell_command(command: &str, as_admin: bool) {
+    #[cfg(target_os = "windows")]
+    {
+        if as_admin {
+            let escaped = command.replace('\'', "''");
+            let wrapper = format!(
+                "Start-Process powershell -Verb RunAs -ArgumentList '-NoExit','-Command','{escaped}'"
+            );
+            let _ = std::process::Command::new("powershell")
+                .args(["-NoProfile", "-Command", &wrapper])
+                .spawn();
+        } else {
+            let _ = std::process::Command::new("cmd")
+                .args([
+                    "/C",
+                    "start",
+                    "TM-WinCare",
+                    "powershell",
+                    "-NoExit",
+                    "-Command",
+                    command,
+                ])
+                .spawn();
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (command, as_admin);
+    }
+}
+
+/// Queries total bytes in the Windows Recycle Bin across all drives (read-only, no elevation).
+#[cfg(target_os = "windows")]
+pub fn query_recycle_bin_size() -> Option<u64> {
+    #[repr(C)]
+    struct ShQueryRbInfo {
+        cb_size: u32,
+        i64_size: i64,
+        i64_num_items: i64,
+    }
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHQueryRecycleBinW(psz_root_path: *const u16, p_sh_query_rb_info: *mut ShQueryRbInfo)
+            -> i32;
+    }
+    let mut info = ShQueryRbInfo {
+        cb_size: std::mem::size_of::<ShQueryRbInfo>() as u32,
+        i64_size: 0,
+        i64_num_items: 0,
+    };
+    let hr = unsafe { SHQueryRecycleBinW(std::ptr::null(), &mut info) };
+    if hr == 0 && info.i64_size >= 0 {
+        Some(info.i64_size as u64)
+    } else {
+        None
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn query_recycle_bin_size() -> Option<u64> {
+    None
+}
+
+pub fn format_bytes(bytes: u64, truncated: bool) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * 1024.0;
+    const GB: f64 = MB * 1024.0;
+    let b = bytes as f64;
+    let formatted = if b >= GB {
+        format!("{:.2} GB", b / GB)
+    } else if b >= MB {
+        format!("{:.1} MB", b / MB)
+    } else if b >= KB {
+        format!("{:.0} KB", b / KB)
+    } else {
+        format!("{bytes} B")
+    };
+    if truncated {
+        format!("{formatted}+")
+    } else {
+        formatted
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct CleanupPreviewRow {
     pub spec: CleanupTargetSpec,
     pub resolved_path: Option<PathBuf>,
     pub exists: bool,
+    pub size_bytes: Option<u64>,
+    pub size_truncated: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -133,6 +241,20 @@ pub struct WindowsCareSnapshot {
 }
 
 impl WindowsCareSnapshot {
+    pub fn total_reclaimable_bytes(&self) -> (u64, bool) {
+        let mut total = 0u64;
+        let mut any_truncated = false;
+        for row in &self.cleanup_preview {
+            if let Some(sz) = row.size_bytes {
+                total = total.saturating_add(sz);
+            }
+            if row.size_truncated {
+                any_truncated = true;
+            }
+        }
+        (total, any_truncated)
+    }
+
     /// Collects read-only system facts and cleanup target preview without elevation.
     pub fn load_native() -> Self {
         let hostname = std::env::var("COMPUTERNAME")
@@ -166,11 +288,32 @@ impl WindowsCareSnapshot {
                     "AIDEV_PNPM_STORE" => local_app.as_ref().map(|p| p.join("pnpm").join("store")),
                     _ => None,
                 };
-                let exists = resolved_path.as_ref().is_some_and(|p| p.exists());
+                let (exists, size_bytes, size_truncated) = if spec.id == "CLEAN_RECYCLE_BIN" {
+                    match query_recycle_bin_size() {
+                        Some(sz) => (true, Some(sz), false),
+                        None => (false, None, false),
+                    }
+                } else {
+                    let exists = resolved_path.as_ref().is_some_and(|p| p.exists());
+                    let (size_bytes, size_truncated) = if exists {
+                        resolved_path
+                            .as_deref()
+                            .map(|p| {
+                                let (sz, trunc) = measure_dir_size_bounded(p, 2000);
+                                (Some(sz), trunc)
+                            })
+                            .unwrap_or((None, false))
+                    } else {
+                        (None, false)
+                    };
+                    (exists, size_bytes, size_truncated)
+                };
                 CleanupPreviewRow {
                     spec,
                     resolved_path,
                     exists,
+                    size_bytes,
+                    size_truncated,
                 }
             })
             .collect();
@@ -217,5 +360,13 @@ mod tests {
         assert!(!trunc_all);
         let (_, trunc_one) = measure_dir_size_bounded(dir.path(), 1);
         assert!(trunc_one);
+    }
+
+    #[test]
+    fn format_bytes_scales_units_and_marks_truncated() {
+        assert_eq!(format_bytes(512, false), "512 B");
+        assert_eq!(format_bytes(2048, false), "2 KB");
+        assert_eq!(format_bytes(5 * 1024 * 1024, true), "5.0 MB+");
+        assert_eq!(format_bytes(2 * 1024 * 1024 * 1024, false), "2.00 GB");
     }
 }

@@ -1,0 +1,61 @@
+[
+  {
+    "id": "audit",
+    "name": "Audit Only (Inspection & Report)",
+    "description": "Scans system configuration, running services, startup programs, and generates recommendations without altering any settings.",
+    "target": "All Systems",
+    "actions": [
+      { "id": "AUDIT_STARTUP", "name": "Audit startup applications", "action": "audit" },
+      { "id": "AUDIT_SERVICES", "name": "Audit resource-heavy background services", "action": "audit" },
+      { "id": "AUDIT_TEMP", "name": "Measure temporary and junk file sizes", "action": "audit" },
+      { "id": "AUDIT_DISK", "name": "Inspect disk storage capacity and media types", "action": "audit" }
+    ]
+  },
+  {
+    "id": "balanced",
+    "name": "Balanced (Recommended for General Use)",
+    "description": "Balances performance and system stability. Disables unnecessary animations, cleans temp files, and audits startup apps. Retains all core security services.",
+    "target": "Standard Office & Home PC",
+    "actions": [
+      { "id": "CLEAN_SAFE_TEMP", "name": "Clean safe user and Windows temporary files", "action": "clean_temp" },
+      { "id": "VISUAL_BALANCED", "name": "Disable window animations while preserving smooth font rendering", "action": "visual_balanced" },
+      { "id": "AUDIT_STARTUP_RECOMMEND", "name": "Audit and recommend disabling unnecessary third-party startup apps", "action": "startup_recommend" },
+      { "id": "TRIM_SSD", "name": "Run ReTrim optimization on SSD volumes", "action": "trim_ssd" }
+    ]
+  },
+  {
+    "id": "desktop_perf",
+    "name": "Desktop Performance (High-Performance Workstation)",
+    "description": "Optimizes system responsiveness for mains-powered desktop PCs. Preserves Windows Defender, Firewall, and Windows Update.",
+    "target": "Desktop Workstations prioritizing speed",
+    "actions": [
+      { "id": "CLEAN_SAFE_TEMP", "name": "Clean safe user and Windows temporary files", "action": "clean_temp" },
+      { "id": "POWER_HIGH_PERF", "name": "Suggest High Performance power scheme for AC power", "action": "power_high_perf" },
+      { "id": "VISUAL_PERFORMANCE", "name": "Tune visual effects for maximum responsiveness", "action": "visual_perf" },
+      { "id": "TRIM_SSD", "name": "Run ReTrim optimization on SSD volumes", "action": "trim_ssd" }
+    ]
+  },
+  {
+    "id": "low_resource_hdd",
+    "name": "Low Resource / HDD (Budget PC or Mechanical Drive)",
+    "description": "Reduces visual overhead, suggests search indexing limits, clears temporary caches, and checks HDD fragmentation.",
+    "target": "Legacy PCs, systems with < 8GB RAM or mechanical HDDs",
+    "actions": [
+      { "id": "CLEAN_SAFE_TEMP", "name": "Clean temporary files safely", "action": "clean_temp" },
+      { "id": "VISUAL_MINIMAL", "name": "Switch visual effects to Best Performance (keeping font smoothing)", "action": "visual_minimal" },
+      { "id": "ANALYZE_HDD", "name": "Analyze fragmentation status on drive C: (HDD)", "action": "analyze_hdd" },
+      { "id": "STARTUP_MINIMAL", "name": "Recommend disabling non-essential third-party startup entries", "action": "startup_minimal" }
+    ]
+  },
+  {
+    "id": "laptop_balanced",
+    "name": "Laptop Balanced (Battery-Conscious Optimization)",
+    "description": "Maintains energy efficiency while cleaning junk files and trimming unnecessary animations. Never forces high power drain on battery.",
+    "target": "Laptops & portable devices",
+    "actions": [
+      { "id": "CLEAN_SAFE_TEMP", "name": "Clean safe temporary files", "action": "clean_temp" },
+      { "id": "VISUAL_BALANCED", "name": "Disable window animation overhead", "action": "visual_balanced" },
+      { "id": "BATTERY_AWARE_POWER", "name": "Maintain Balanced Power Scheme", "action": "power_balanced" }
+    ]
+  }
+]

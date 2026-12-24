@@ -2,9 +2,9 @@ use std::time::Duration;
 
 use gpui::{
     actions, anchored, deferred, div, linear_color_stop, linear_gradient, point, prelude::*, px,
-    relative, Anchor, AnyElement, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight,
-    Hsla, MouseButton, MouseDownEvent, PathPromptOptions, Pixels, Point, Render, Role,
-    ScrollHandle, SharedString, Subscription, Window, WindowAppearance,
+    relative, Anchor, AnyElement, ClickEvent, ClipboardItem, Context, Entity, FocusHandle,
+    Focusable, FontWeight, Hsla, MouseButton, MouseDownEvent, PathPromptOptions, Pixels, Point,
+    Render, Role, ScrollHandle, SharedString, Subscription, Window, WindowAppearance,
 };
 
 use crate::components::icons::{icon, Icon};
@@ -220,6 +220,10 @@ enum DialogKind {
     ClearYtDlpHistory,
     InstallYtDlpTools,
     DownloadFfmpeg,
+    RunPowerShell {
+        command: &'static str,
+        as_admin: bool,
+    },
     ClearNotifications,
     AccountLogout,
     Demo,
@@ -284,11 +288,50 @@ pub struct AppView {
     slideover_scroll_kind: Option<SlideoverKind>,
     screen: Screen,
     app_manager: crate::modules::app_manager::AppManagerSnapshot,
+    app_mgr_refresh_busy: bool,
+    app_mgr_doctor_busy: bool,
+    app_mgr_discovery: Option<crate::modules::app_manager::AppDiscoveryReport>,
+    app_mgr_projects: Vec<crate::modules::app_manager::WorkspaceProject>,
+    app_mgr_projects_scroll: ScrollHandle,
+    app_mgr_deploy_configs: std::collections::BTreeMap<String, crate::modules::app_manager::AppDeployConfig>,
+    app_mgr_ws: crate::modules::app_manager::AppManagerWorkspaceConfig,
+    app_mgr_open_menu: Option<String>,
+    app_mgr_deploy_busy: Option<String>,
+    app_mgr_runs: Vec<crate::modules::app_manager::ProcessRunRecord>,
+    app_mgr_next_run_id: u64,
+    app_mgr_discovery_busy: bool,
+    app_mgr_discovery_error: Option<String>,
     data_manager: crate::modules::data_manager::DataManagerSnapshot,
+    data_mgr_refresh_busy: bool,
+    dm_add_modal_open: bool,
+    dm_backup: crate::modules::data_manager::BackupScheduleConfig,
+    dm_mongo_tools: crate::modules::data_manager::MongoToolsStatus,
+    dm_mongo_projects: Vec<crate::modules::data_manager::MongoProjectPair>,
+    dm_mongo_busy: Option<String>,
+    dm_mongo_last_log: Option<(String, std::path::PathBuf)>,
+    dm_open_menu: Option<String>,
+    dm_mongo_name_input: Entity<TextInput>,
+    dm_mongo_local_uri_input: Entity<TextInput>,
+    dm_mongo_local_db_input: Entity<TextInput>,
+    dm_mongo_atlas_uri_input: Entity<TextInput>,
+    dm_mongo_atlas_db_input: Entity<TextInput>,
+    dm_new_provider: crate::modules::data_manager::ProviderId,
+    dm_new_env: crate::modules::data_manager::Environment,
+    dm_name_input: Entity<TextInput>,
+    dm_endpoint_input: Entity<TextInput>,
+    dm_secret_input: Entity<TextInput>,
     windows_care: crate::modules::windows_care::WindowsCareSnapshot,
+    win_care_refresh_busy: bool,
+    quick_launch_as_admin: bool,
     license_center: crate::modules::license_center::LicenseSnapshot,
+    license_refresh_busy: bool,
+    license_config: crate::modules::license_center::LicenseCenterConfig,
+    license_webhook_input: Entity<TextInput>,
+    license_sync_busy: bool,
+    license_sync_status: Option<String>,
     paths: Option<AppPaths>,
     settings: Settings,
+    detected_shells: Vec<crate::services::shell::ShellProfile>,
     settings_error: Option<String>,
     system_dark: bool,
     resources: ResourceMonitor,
@@ -561,6 +604,94 @@ impl AppView {
 
         let update_service = UpdateService::new();
         let update_check_rx = Some(update_service.subscribe());
+        let license_config = crate::modules::license_center::LicenseCenterConfig::load(
+            paths.as_ref().map(|p| p.data.as_path()),
+        );
+        let license_webhook_input = cx.new(|cx| {
+            TextInput::new(
+                crate::i18n::t(settings.language, "license.sync.placeholder"),
+                theme,
+                cx,
+            )
+        });
+        license_webhook_input.update(cx, |input, cx| {
+            input.set_content(&license_config.webhook_url, window, cx);
+        });
+
+        let dm_name_input = cx.new(|cx| {
+            TextInput::new(
+                crate::i18n::t(settings.language, "data_mgr.profile_name"),
+                theme,
+                cx,
+            )
+        });
+        let dm_endpoint_input = cx.new(|cx| {
+            TextInput::new(
+                crate::i18n::t(settings.language, "data_mgr.profile_endpoint"),
+                theme,
+                cx,
+            )
+        });
+        let dm_secret_input = cx.new(|cx| {
+            TextInput::new(
+                crate::i18n::t(settings.language, "data_mgr.profile_secret_ref"),
+                theme,
+                cx,
+            )
+        });
+        let dm_mongo_name_input = cx.new(|cx| {
+            TextInput::new(
+                crate::i18n::t(settings.language, "data_mgr.mongo_project_name"),
+                theme,
+                cx,
+            )
+        });
+        let dm_mongo_local_uri_input = cx.new(|cx| {
+            let mut i = TextInput::new(
+                crate::i18n::t(settings.language, "data_mgr.mongo_local_uri"),
+                theme,
+                cx,
+            );
+            i.set_content("mongodb://127.0.0.1:27017", window, cx);
+            i
+        });
+        let dm_mongo_local_db_input = cx.new(|cx| {
+            TextInput::new(
+                crate::i18n::t(settings.language, "data_mgr.mongo_local_db"),
+                theme,
+                cx,
+            )
+        });
+        let dm_mongo_atlas_uri_input = cx.new(|cx| {
+            TextInput::new(
+                crate::i18n::t(settings.language, "data_mgr.mongo_atlas_uri"),
+                theme,
+                cx,
+            )
+        });
+        let dm_mongo_atlas_db_input = cx.new(|cx| {
+            TextInput::new(
+                crate::i18n::t(settings.language, "data_mgr.mongo_atlas_db"),
+                theme,
+                cx,
+            )
+        });
+        let initial_dm_profiles = crate::modules::data_manager::load_profiles(
+            paths.as_ref().map(|p| p.data.as_path()),
+        );
+        let dm_backup = crate::modules::data_manager::BackupScheduleConfig::load(
+            paths.as_ref().map(|p| p.data.as_path()),
+        );
+        let dm_mongo_projects = crate::modules::data_manager::load_mongo_projects(
+            paths.as_ref().map(|p| p.data.as_path()),
+        );
+        let app_mgr_deploy_configs = crate::modules::app_manager::load_deploy_configs(
+            paths.as_ref().map(|p| p.data.as_path()),
+        );
+        let app_mgr_ws = crate::modules::app_manager::AppManagerWorkspaceConfig::load(
+            paths.as_ref().map(|p| p.data.as_path()),
+        );
+
         let update_install_rx = Some(update_service.subscribe_install());
 
         let window_maximized = window.is_maximized();
@@ -572,11 +703,53 @@ impl AppView {
             slideover_scroll_kind: None,
             screen: Screen::Overview,
             app_manager: crate::modules::app_manager::AppManagerSnapshot::default(),
-            data_manager: crate::modules::data_manager::DataManagerSnapshot::default(),
+            app_mgr_refresh_busy: false,
+            app_mgr_doctor_busy: false,
+            app_mgr_discovery: None,
+            app_mgr_projects: Vec::new(),
+            app_mgr_projects_scroll: ScrollHandle::new(),
+            app_mgr_deploy_configs,
+            app_mgr_ws,
+            app_mgr_open_menu: None,
+            app_mgr_deploy_busy: None,
+            app_mgr_runs: Vec::new(),
+            app_mgr_next_run_id: 1,
+            app_mgr_discovery_busy: false,
+            app_mgr_discovery_error: None,
+            data_manager: crate::modules::data_manager::DataManagerSnapshot {
+                profiles: initial_dm_profiles,
+                ..Default::default()
+            },
+            data_mgr_refresh_busy: false,
+            dm_add_modal_open: false,
+            dm_backup,
+            dm_mongo_tools: crate::modules::data_manager::MongoToolsStatus::default(),
+            dm_mongo_projects,
+            dm_mongo_busy: None,
+            dm_mongo_last_log: None,
+            dm_open_menu: None,
+            dm_mongo_name_input,
+            dm_mongo_local_uri_input,
+            dm_mongo_local_db_input,
+            dm_mongo_atlas_uri_input,
+            dm_mongo_atlas_db_input,
+            dm_new_provider: crate::modules::data_manager::ProviderId::Postgresql,
+            dm_new_env: crate::modules::data_manager::Environment::Local,
+            dm_name_input,
+            dm_endpoint_input,
+            dm_secret_input,
             windows_care: crate::modules::windows_care::WindowsCareSnapshot::default(),
+            win_care_refresh_busy: false,
+            quick_launch_as_admin: false,
             license_center: crate::modules::license_center::LicenseSnapshot::default(),
+            license_refresh_busy: false,
+            license_config,
+            license_webhook_input,
+            license_sync_busy: false,
+            license_sync_status: None,
             paths,
             settings: settings.clone(),
+            detected_shells: Vec::new(),
             settings_error: None,
             system_dark,
             resources,
@@ -804,23 +977,44 @@ impl AppView {
         }
 
         window.focus(&focus_handle, cx);
+        let ws_root_scan = view.app_mgr_ws.workspace_root.clone();
         cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_executor()
                 .spawn(async move {
+                    let projects = if !ws_root_scan.trim().is_empty() {
+                        crate::modules::app_manager::discover_workspace(std::path::Path::new(
+                            &ws_root_scan,
+                        ))
+                        .unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    };
                     (
                         crate::modules::app_manager::AppManagerSnapshot::load_native(),
                         crate::modules::data_manager::DataManagerSnapshot::load_native(),
                         crate::modules::windows_care::WindowsCareSnapshot::load_native(),
                         crate::modules::license_center::LicenseSnapshot::load_native(),
+                        projects,
+                        crate::modules::data_manager::detect_mongo_tools(),
+                        crate::services::shell::detect_shells(),
                     )
                 })
                 .await;
             let _ = this.update(cx, |view, cx| {
                 view.app_manager = loaded.0;
+                let prev_profiles = view.data_manager.profiles.clone();
                 view.data_manager = loaded.1;
+                if view.data_manager.profiles.is_empty() && !prev_profiles.is_empty() {
+                    view.data_manager.profiles = prev_profiles;
+                }
                 view.windows_care = loaded.2;
                 view.license_center = loaded.3;
+                if !loaded.4.is_empty() {
+                    view.app_mgr_projects = loaded.4;
+                }
+                view.dm_mongo_tools = loaded.5;
+                view.detected_shells = loaded.6;
                 cx.notify();
             });
         })
@@ -1131,7 +1325,13 @@ impl AppView {
             self.close_command_palette(window, cx);
             return;
         }
-        if self.doc_modal.is_some() {
+        if self.app_mgr_open_menu.is_some() {
+            self.app_mgr_open_menu = None;
+        } else if self.dm_open_menu.is_some() {
+            self.dm_open_menu = None;
+        } else if self.dm_add_modal_open {
+            self.dm_add_modal_open = false;
+        } else if self.doc_modal.is_some() {
             self.doc_modal = None;
         } else if let Some(dialog) = &self.dialog {
             if dialog.busy {
@@ -1155,7 +1355,10 @@ impl AppView {
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.rescan_storage();
         self.app_manager = crate::modules::app_manager::AppManagerSnapshot::load_native();
-        self.data_manager = crate::modules::data_manager::DataManagerSnapshot::load_native();
+        self.data_manager =
+            crate::modules::data_manager::DataManagerSnapshot::load_native_with_profiles(
+                self.paths.as_ref().map(|p| p.data.as_path()),
+            );
         self.windows_care = crate::modules::windows_care::WindowsCareSnapshot::load_native();
         self.license_center = crate::modules::license_center::LicenseSnapshot::load_native();
         self.push_toast(
@@ -1724,6 +1927,19 @@ impl AppView {
                 self.dialog = None;
                 self.ytdlp.trigger_ffmpeg_download();
                 cx.notify();
+            }
+            DialogKind::RunPowerShell { command, as_admin } => {
+                self.dialog = None;
+                let shell = crate::services::shell::resolve_shell(
+                    &self.settings.preferred_shell,
+                    &self.detected_shells,
+                );
+                crate::services::shell::open_powershell_script(shell.as_ref(), command, as_admin);
+                self.showcase_toast(
+                    ToastKind::Info,
+                    crate::i18n::t(self.settings.language, "quick_launch.launched"),
+                    cx,
+                );
             }
             DialogKind::ClearNotifications => {
                 self.dialog = None;
@@ -2656,6 +2872,30 @@ impl Render for AppView {
                     this.close_top_overlay(window, cx);
                 }),
             ));
+        }
+
+        if self.app_mgr_open_menu.is_some() || self.dm_open_menu.is_some() {
+            root = root.child(
+                deferred(
+                    div()
+                        .id("menu-click-away-backdrop")
+                        .absolute()
+                        .inset_0()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _: &MouseDownEvent, _window, cx| {
+                                this.app_mgr_open_menu = None;
+                                this.dm_open_menu = None;
+                                cx.notify();
+                            }),
+                        ),
+                )
+                .with_priority(799),
+            );
+        }
+
+        if self.dm_add_modal_open {
+            root = root.child(self.dm_add_connection_modal(&theme, cx));
         }
 
         if let Some(dialog) = self.dialog.clone() {
@@ -4071,28 +4311,132 @@ impl AppView {
         let meta = crate::modules::module_meta(crate::modules::ModuleId::AppManager);
         let snap = &self.app_manager;
 
+        let doctor_label = if self.app_mgr_doctor_busy {
+            crate::i18n::t(lang, "app_mgr.doctor_running")
+        } else {
+            crate::i18n::t(lang, "app_mgr.doctor_run")
+        };
         let doctor_btn = widgets::icon_button(
             "app-mgr-doctor",
             Icon::ShieldCheck,
-            crate::i18n::t(lang, "app_mgr.doctor_run"),
+            doctor_label,
             &theme,
         )
         .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-            this.app_manager.doctor = Some(crate::modules::app_manager::run_native_doctor());
+            if this.app_mgr_doctor_busy {
+                return;
+            }
+            this.app_mgr_doctor_busy = true;
             cx.notify();
+            cx.spawn(async move |this, cx| {
+                let report = cx
+                    .background_executor()
+                    .spawn(async move { crate::modules::app_manager::run_native_doctor() })
+                    .await;
+                let _ = this.update(cx, |view, cx| {
+                    view.app_manager.doctor = Some(report);
+                    view.app_mgr_doctor_busy = false;
+                    cx.notify();
+                });
+            })
+            .detach();
         }));
 
+        let discover_label = if self.app_mgr_discovery_busy {
+            crate::i18n::t(lang, "app_mgr.discover_scanning")
+        } else {
+            crate::i18n::t(lang, "app_mgr.discover_btn")
+        };
+        let discover_btn = widgets::icon_button(
+            "app-mgr-discover",
+            Icon::FolderOpen,
+            discover_label,
+            &theme,
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+            if this.app_mgr_discovery_busy {
+                return;
+            }
+            let receiver = cx.prompt_for_paths(PathPromptOptions {
+                files: false,
+                directories: true,
+                multiple: false,
+                prompt: Some(crate::i18n::t(this.settings.language, "app_mgr.discover_btn").into()),
+            });
+            cx.spawn(async move |this, cx| {
+                let Ok(Ok(Some(paths))) = receiver.await else {
+                    return;
+                };
+                let Some(dir) = paths.into_iter().next() else {
+                    return;
+                };
+                let _ = this.update(cx, |view, cx| {
+                    view.app_mgr_discovery_busy = true;
+                    view.app_mgr_discovery_error = None;
+                    cx.notify();
+                });
+                let result = cx
+                    .background_executor()
+                    .spawn(async move { crate::modules::app_manager::discover_workspace(&dir) })
+                    .await;
+                let _ = this.update(cx, |view, cx| {
+                    view.app_mgr_discovery_busy = false;
+                    match result {
+                        Ok(projects) => {
+                            let count = projects.len();
+                            view.app_mgr_projects = projects;
+                            view.app_mgr_discovery = None;
+                            view.showcase_toast(
+                                ToastKind::Success,
+                                crate::i18n::t(view.settings.language, "app_mgr.scan_count")
+                                    .replace("{}", &count.to_string()),
+                                cx,
+                            );
+                        }
+                        Err(err) => {
+                            view.app_mgr_discovery_error = Some(err.clone());
+                            view.showcase_toast(ToastKind::Danger, err, cx);
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }));
+
+        let refresh_label = if self.app_mgr_refresh_busy {
+            crate::i18n::t(lang, "win_care.refreshing")
+        } else {
+            crate::i18n::t(lang, "common.refresh")
+        };
         let refresh_btn = widgets::icon_button(
             "app-mgr-refresh",
             Icon::RefreshCw,
-            crate::i18n::t(lang, "common.refresh"),
+            refresh_label,
             &theme,
         )
         .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-            let prev_doctor = this.app_manager.doctor.take();
-            this.app_manager = crate::modules::app_manager::AppManagerSnapshot::load_native();
-            this.app_manager.doctor = prev_doctor;
+            if this.app_mgr_refresh_busy {
+                return;
+            }
+            this.app_mgr_refresh_busy = true;
             cx.notify();
+            cx.spawn(async move |this, cx| {
+                let fresh = cx
+                    .background_executor()
+                    .spawn(async move {
+                        crate::modules::app_manager::AppManagerSnapshot::load_native()
+                    })
+                    .await;
+                let _ = this.update(cx, |view, cx| {
+                    let prev_doctor = view.app_manager.doctor.take();
+                    view.app_manager = fresh;
+                    view.app_manager.doctor = prev_doctor;
+                    view.app_mgr_refresh_busy = false;
+                    cx.notify();
+                });
+            })
+            .detach();
         }));
 
         let config_btn = widgets::icon_button(
@@ -4106,75 +4450,142 @@ impl AppView {
             cx.notify();
         }));
 
+        let auto_ports_btn = widgets::icon_button(
+            "app-mgr-auto-ports",
+            Icon::Wrench,
+            crate::i18n::t(lang, "app_mgr.auto_ports"),
+            &theme,
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+            let changed = crate::modules::app_manager::auto_assign_ports(
+                &this.app_mgr_projects,
+                &mut this.app_mgr_deploy_configs,
+                this.app_mgr_ws.prod_port_offset,
+            );
+            if let Some(p) = &this.paths {
+                let _ = crate::modules::app_manager::save_deploy_configs(
+                    &p.data,
+                    &this.app_mgr_deploy_configs,
+                );
+            }
+            this.showcase_toast(
+                ToastKind::Success,
+                crate::i18n::t(this.settings.language, "app_mgr.auto_ports_done")
+                    .replace("{}", &changed.to_string()),
+                cx,
+            );
+            cx.notify();
+        }));
+
         let header_actions = div()
             .flex()
             .items_center()
             .gap(px(8.))
+            .child(auto_ports_btn)
+            .child(discover_btn)
             .child(doctor_btn)
             .child(config_btn)
             .child(refresh_btn)
             .into_any_element();
 
-        let reg_text = snap
-            .registry_file
-            .as_ref()
-            .map(|p| widgets::truncate(&p.display().to_string(), 42))
-            .unwrap_or_else(|| "—".to_string());
-        let set_text = snap
-            .settings_file
-            .as_ref()
-            .map(|p| widgets::truncate(&p.display().to_string(), 42))
-            .unwrap_or_else(|| "—".to_string());
-
-        let stat_tile = |label: &'static str, value: SharedString, accent: bool| {
-            widgets::card(&theme)
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .p(px(14.))
-                .child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(theme.muted)
-                        .child(crate::i18n::t(lang, label)),
-                )
-                .child(
-                    div()
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(if accent { theme.accent } else { theme.text })
-                        .child(value),
-                )
-                .into_any_element()
+        let doctor_summary = match &snap.doctor {
+            Some(r) if r.is_healthy() => crate::i18n::t(lang, "app_mgr.doctor_healthy"),
+            Some(_) => crate::i18n::t(lang, "app_mgr.doctor_issues"),
+            None => crate::i18n::t(lang, "app_mgr.doctor_pending"),
         };
+        let active_ports = snap.active_port_count();
 
-        let tiles = vec![
-            stat_tile(
-                "app_mgr.registered_count",
-                format!(
-                    "{} ({})",
-                    snap.apps.len(),
-                    crate::i18n::t(lang, "app_mgr.schema_label")
-                        .replace("{}", &snap.schema_version.to_string())
-                )
-                .into(),
-                true,
-            ),
-            stat_tile("app_mgr.registry_path", reg_text.into(), false),
-            stat_tile("app_mgr.settings_path", set_text.into(), false),
-        ];
+        let doctor_color = match &snap.doctor {
+            Some(r) if r.is_healthy() => theme.success,
+            Some(_) => theme.warning,
+            None => theme.muted,
+        };
+        let mut status_strip = div()
+            .id("app-mgr-status-strip")
+            .cursor_pointer()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .px(px(12.))
+            .py(px(8.))
+            .bg(theme.surface)
+            .border_1()
+            .border_color(theme.border)
+            .rounded(theme.r(8.))
+            .hover(|s| s.bg(theme.bg_alt))
+            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                this.slideover = Some(SlideoverKind::AppManagerConfig);
+                cx.notify();
+            }));
+
+        let mut left_stats = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(14.))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.accent)
+                    .child(format!("{} dự án", self.app_mgr_projects.len())),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(if active_ports > 0 {
+                        theme.success
+                    } else {
+                        theme.muted
+                    })
+                    .child(format!(
+                        "{}: {active_ports}/{}",
+                        crate::i18n::t(lang, "app_mgr.active_ports"),
+                        snap.ports.len()
+                    )),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(doctor_color)
+                    .child(format!("Doctor: {doctor_summary}")),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(theme.muted)
+                    .child(format!("v{}", snap.schema_version)),
+            );
+        for probe in &snap.ports {
+            left_stats = left_stats.child(
+                div()
+                    .text_size(px(10.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if probe.in_use {
+                        theme.warning
+                    } else {
+                        theme.success
+                    })
+                    .child(format!(":{}", probe.port)),
+            );
+        }
+        status_strip = status_strip
+            .child(left_stats)
+            .child(icon(Icon::ChevronRight, 14.0, theme.muted));
 
         let mut root = div()
             .flex()
             .flex_col()
-            .gap(px(16.))
+            .gap(px(12.))
             .child(crate::components::page_header::render(
                 crate::i18n::t(lang, meta.nav_i18n_key),
                 Some(crate::i18n::t(lang, meta.description_i18n_key).into()),
                 &theme,
                 Some(header_actions),
             ))
-            .child(crate::components::bento_grid::render(3, tiles));
+            .child(status_strip);
 
         if let Some(err) = &snap.error {
             root = root.child(
@@ -4200,7 +4611,7 @@ impl AppView {
             );
         }
 
-        if snap.apps.is_empty() {
+        if snap.apps.is_empty() && self.app_mgr_projects.is_empty() {
             root = root.child(crate::components::empty_state::view(
                 Icon::Package,
                 crate::i18n::t(lang, "app_mgr.empty_title"),
@@ -4208,7 +4619,7 @@ impl AppView {
                 None,
                 &theme,
             ));
-        } else {
+        } else if !snap.apps.is_empty() {
             let mut list = div().flex().flex_col().gap(px(8.));
             for app in &snap.apps {
                 list = list.child(
@@ -4263,51 +4674,900 @@ impl AppView {
             root = root.child(list);
         }
 
-        if !snap.ports.is_empty() {
-            let port_tiles: Vec<AnyElement> = snap
-                .ports
-                .iter()
-                .map(|probe| {
-                    let label = if probe.in_use {
-                        crate::i18n::t(lang, "app_mgr.port_in_use")
-                    } else {
-                        crate::i18n::t(lang, "app_mgr.port_free")
-                    };
-                    widgets::card(&theme)
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.))
-                        .p(px(12.))
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.text)
-                                .child(format!(":{}", probe.port)),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(if probe.in_use {
-                                    theme.warning
-                                } else {
-                                    theme.success
-                                })
-                                .child(label),
-                        )
-                        .into_any_element()
-                })
-                .collect();
-            root = root
+        // Ports are displayed compactly inside the clickable status strip above.
+
+        if let Some(err) = &self.app_mgr_discovery_error {
+            root = root.child(
+                widgets::card(&theme).p(px(12.)).child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(theme.danger)
+                        .child(err.clone()),
+                ),
+            );
+        }
+
+        if !self.app_mgr_runs.is_empty() {
+            let sum = crate::modules::app_manager::summarize_runs(&self.app_mgr_runs);
+            let clear_runs_btn = widgets::icon_button(
+                "am-clear-runs",
+                Icon::Trash2,
+                crate::i18n::t(lang, "app_mgr.clear_runs"),
+                &theme,
+            )
+            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                this.app_mgr_runs.retain(|r| {
+                    matches!(r.status, crate::modules::app_manager::ProcessRunStatus::Running)
+                });
+                cx.notify();
+            }));
+
+            root = root.child(
+                widgets::card(&theme)
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .p(px(12.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(14.))
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.text)
+                                    .child(crate::i18n::t(lang, "app_mgr.proc_summary")),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.warning)
+                                    .child(
+                                        crate::i18n::t(lang, "app_mgr.proc_running")
+                                            .replace("{}", &sum.running.to_string()),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.success)
+                                    .child(
+                                        crate::i18n::t(lang, "app_mgr.proc_success")
+                                            .replace("{}", &sum.success.to_string()),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.danger)
+                                    .child(
+                                        crate::i18n::t(lang, "app_mgr.proc_failed")
+                                            .replace("{}", &sum.failed.to_string()),
+                                    ),
+                            ),
+                    )
+                    .child(clear_runs_btn),
+            );
+        }
+
+        if !self.app_mgr_projects.is_empty() {
+            let mut proj_rows = div()
+                .id("app-mgr-projects-scroll")
+                .w_full()
+                .max_h(px(560.))
+                .overflow_y_scroll()
+                .track_scroll(&self.app_mgr_projects_scroll)
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .pr(px(8.));
+            let proj_header = div()
+                .flex()
+                .items_center()
+                .justify_between()
                 .child(
                     div()
                         .text_size(px(12.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.text)
-                        .child(crate::i18n::t(lang, "app_mgr.ports_heading")),
+                        .child(
+                            crate::i18n::t(lang, "app_mgr.scan_count")
+                                .replace("{}", &self.app_mgr_projects.len().to_string()),
+                        ),
                 )
-                .child(crate::components::bento_grid::render(4, port_tiles));
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(theme.muted)
+                        .child(crate::i18n::t(lang, "app_mgr.deploy_note")),
+                );
+            for proj in &self.app_mgr_projects {
+                let key = proj.path.display().to_string();
+                let cfg = self
+                    .app_mgr_deploy_configs
+                    .get(&key)
+                    .cloned()
+                    .unwrap_or_else(|| crate::modules::app_manager::AppDeployConfig {
+                        prod_dir: String::new(),
+                        dev_command: proj.dev_command.clone(),
+                        build_command: proj.build_command.clone(),
+                        dev_port: None,
+                        last_built_at: None,
+                    });
+                let prod_dir_opt = crate::modules::app_manager::effective_prod_dir(
+                    &self.app_mgr_ws,
+                    &cfg,
+                    &proj.name,
+                );
+                let prod_ready = prod_dir_opt
+                    .as_deref()
+                    .is_some_and(crate::modules::app_manager::is_prod_ready);
+                let is_deploying = self.app_mgr_deploy_busy.as_deref() == Some(key.as_str());
+                let menu_open = self.app_mgr_open_menu.as_deref() == Some(key.as_str());
+
+                let stack_label = proj
+                    .stacks
+                    .iter()
+                    .map(crate::modules::app_manager::format_stack_suggestion)
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                let display_dev_port = cfg
+                    .dev_port
+                    .or_else(|| crate::modules::app_manager::suggested_dev_port(&proj.stacks));
+                let display_prod_port = crate::modules::app_manager::effective_prod_port(
+                    display_dev_port,
+                    self.app_mgr_ws.prod_port_offset,
+                );
+                let port_badge_text = match (display_dev_port, display_prod_port) {
+                    (Some(dp), Some(pp)) => Some(format!("Dev :{dp} · Prod :{pp}")),
+                    _ => None,
+                };
+
+                let latest_run = self
+                    .app_mgr_runs
+                    .iter()
+                    .rev()
+                    .find(|r| r.app_key == key)
+                    .cloned();
+                let log_btn_opt = latest_run.as_ref().map(|r| {
+                    let lp = r.log_path.clone();
+                    let lt = format!("{} ({})", r.app_name, r.kind.label());
+                    widgets::icon_button(
+                        format!("am-log-{}", proj.name),
+                        Icon::FileText,
+                        crate::i18n::t(lang, "app_mgr.open_log"),
+                        &theme,
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, _cx| {
+                        let shell = crate::services::shell::resolve_shell(
+                            &this.settings.preferred_shell,
+                            &this.detected_shells,
+                        );
+                        crate::services::shell::open_log_tail_window(shell.as_ref(), &lp, &lt);
+                    }))
+                });
+
+                let (status_text, status_color) = if is_deploying {
+                    (crate::i18n::t(lang, "app_mgr.building_deploy"), theme.warning)
+                } else if let Some(r) = &latest_run {
+                    match &r.status {
+                        crate::modules::app_manager::ProcessRunStatus::Running => {
+                            (crate::i18n::t(lang, "app_mgr.building_deploy"), theme.warning)
+                        }
+                        crate::modules::app_manager::ProcessRunStatus::Error(_) => {
+                            (crate::i18n::t(lang, "app_mgr.doctor_issues"), theme.danger)
+                        }
+                        crate::modules::app_manager::ProcessRunStatus::Success => {
+                            if prod_ready {
+                                (crate::i18n::t(lang, "app_mgr.prod_ready"), theme.success)
+                            } else {
+                                (crate::i18n::t(lang, "app_mgr.prod_missing"), theme.muted)
+                            }
+                        }
+                    }
+                } else if prod_ready {
+                    (crate::i18n::t(lang, "app_mgr.prod_ready"), theme.success)
+                } else {
+                    (crate::i18n::t(lang, "app_mgr.prod_missing"), theme.muted)
+                };
+
+                let dev_path = proj.path.clone();
+                let dev_title = proj.name.clone();
+                let dev_cmd = cfg.dev_command.clone();
+                let run_prod_dir = prod_dir_opt.clone();
+
+                let primary_btn = if prod_ready {
+                    let pd = run_prod_dir.clone();
+                    widgets::icon_button(
+                        format!("am-primary-{}", proj.name),
+                        Icon::Rocket,
+                        crate::i18n::t(lang, "app_mgr.run_prod"),
+                        &theme,
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                        let Some(dir) = &pd else {
+                            this.showcase_toast(
+                                ToastKind::Danger,
+                                crate::i18n::t(this.settings.language, "app_mgr.need_prod_dir"),
+                                cx,
+                            );
+                            return;
+                        };
+                        match crate::modules::app_manager::run_prod_executable(dir) {
+                            Ok(msg) => this.showcase_toast(ToastKind::Success, msg, cx),
+                            Err(err) => this.showcase_toast(ToastKind::Danger, err, cx),
+                        }
+                    }))
+                } else {
+                    let dp = dev_path.clone();
+                    let dt = dev_title.clone();
+                    let dc = dev_cmd.clone();
+                    widgets::icon_button(
+                        format!("am-primary-{}", proj.name),
+                        Icon::Rocket,
+                        crate::i18n::t(lang, "app_mgr.run_dev"),
+                        &theme,
+                    )
+                    .on_click(cx.listener(move |_, _: &ClickEvent, _window, _cx| {
+                        crate::modules::app_manager::launch_command_in_terminal(&dp, &dt, &dc);
+                    }))
+                };
+
+                let menu_key = key.clone();
+                let more_btn = widgets::icon_button(
+                    format!("am-more-{}", proj.name),
+                    Icon::Ellipsis,
+                    "...",
+                    &theme,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                    if this.app_mgr_open_menu.as_deref() == Some(menu_key.as_str()) {
+                        this.app_mgr_open_menu = None;
+                    } else {
+                        this.app_mgr_open_menu = Some(menu_key.clone());
+                    }
+                    cx.notify();
+                }));
+
+                let menu_item = |id: String, label: &'static str, color: Hsla| {
+                    div()
+                        .id(id)
+                        .cursor_pointer()
+                        .w_full()
+                        .px(px(10.))
+                        .py(px(7.))
+                        .rounded(theme.r(4.))
+                        .hover(|s| s.bg(theme.bg_alt))
+                        .text_size(px(12.))
+                        .text_color(color)
+                        .child(crate::i18n::t(lang, label))
+                };
+
+                let has_custom_prod = !cfg.prod_dir.trim().is_empty();
+                let source_built = crate::modules::app_manager::has_source_build(&proj.path);
+                let build_only_key = key.clone();
+                let build_only_name = proj.name.clone();
+                let build_only_src = proj.path.clone();
+                let build_only_cmd = cfg.build_command.clone();
+                let run_src_path = proj.path.clone();
+                let copy_src = proj.path.clone();
+                let copy_dst = prod_dir_opt.clone();
+                let reset_key = key.clone();
+                let reset_dev = cfg.dev_command.clone();
+                let reset_build = cfg.build_command.clone();
+
+                let port_plus_key = key.clone();
+                let port_plus_cfg = cfg.clone();
+                let port_plus_base = display_dev_port.unwrap_or(3000);
+                let port_minus_key = key.clone();
+                let port_minus_cfg = cfg.clone();
+                let port_minus_base = display_dev_port.unwrap_or(3000);
+
+                let src_open = proj.path.clone();
+                let prod_open = prod_dir_opt.clone();
+                let prod_run_menu = prod_dir_opt.clone();
+                let dev_name_for_log = proj.name.clone();
+                let dev_key_for_log = key.clone();
+                let dev_path_m = proj.path.clone();
+                let dev_cmd_m = cfg.dev_command.clone();
+                let deploy_name = proj.name.clone();
+                let deploy_key = key.clone();
+                let deploy_src = proj.path.clone();
+                let deploy_dst = prod_dir_opt.clone();
+                let deploy_build_cmd = cfg.build_command.clone();
+                let deploy_dev_cmd = cfg.dev_command.clone();
+                let custom_key = key.clone();
+                let custom_dev = cfg.dev_command.clone();
+                let custom_build = cfg.build_command.clone();
+
+                let mut more_wrap = div().relative().child(more_btn);
+                if menu_open {
+                    let popover = deferred(
+                        anchored()
+                            .anchor(Anchor::TopRight)
+                            .offset(point(px(0.), px(4.)))
+                            .snap_to_window()
+                            .child(
+                                div()
+                                    .w(px(210.))
+                                    .p(px(4.))
+                                    .bg(theme.surface)
+                                    .border_1()
+                                    .border_color(theme.border_strong)
+                                    .rounded(theme.r(8.))
+                                    .when(theme.shadows_enabled, |s| s.shadow_lg())
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.))
+                                    .child(menu_item(format!("am-m-dev-{}", proj.name), "app_mgr.run_dev_hidden", theme.text).on_click(
+                                        cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                            this.app_mgr_open_menu = None;
+                                            let run_id = this.app_mgr_next_run_id;
+                                            this.app_mgr_next_run_id += 1;
+                                            let log_path = crate::modules::app_manager::app_log_path(
+                                                this.paths.as_ref().map(|p| p.data.as_path()),
+                                                &dev_name_for_log,
+                                                crate::modules::app_manager::ProcessRunKind::Dev,
+                                            );
+                                            this.app_mgr_runs.push(crate::modules::app_manager::ProcessRunRecord {
+                                                id: run_id,
+                                                app_name: dev_name_for_log.clone(),
+                                                app_key: dev_key_for_log.clone(),
+                                                kind: crate::modules::app_manager::ProcessRunKind::Dev,
+                                                status: crate::modules::app_manager::ProcessRunStatus::Running,
+                                                log_path: log_path.clone(),
+                                                started_at: crate::modules::license_center::utc_now_iso8601(),
+                                                finished_at: None,
+                                                exit_code: None,
+                                            });
+                                            if this.app_mgr_ws.hide_cmd {
+                                                let wd = dev_path_m.clone();
+                                                let cmd = dev_cmd_m.clone();
+                                                cx.notify();
+                                                cx.spawn(async move |this, cx| {
+                                                    let res = cx
+                                                        .background_executor()
+                                                        .spawn(async move {
+                                                            crate::modules::app_manager::run_hidden_to_log(
+                                                                &wd, &cmd, &log_path,
+                                                            )
+                                                        })
+                                                        .await;
+                                                    let _ = this.update(cx, |view, cx| {
+                                                        if let Some(rec) = view.app_mgr_runs.iter_mut().find(|r| r.id == run_id) {
+                                                            rec.finished_at = Some(crate::modules::license_center::utc_now_iso8601());
+                                                            match res {
+                                                                Ok(0) => {
+                                                                    rec.exit_code = Some(0);
+                                                                    rec.status = crate::modules::app_manager::ProcessRunStatus::Success;
+                                                                }
+                                                                Ok(code) => {
+                                                                    rec.exit_code = Some(code);
+                                                                    rec.status = crate::modules::app_manager::ProcessRunStatus::Error(format!("exit {code}"));
+                                                                }
+                                                                Err(err) => {
+                                                                    rec.status = crate::modules::app_manager::ProcessRunStatus::Error(err);
+                                                                }
+                                                            }
+                                                        }
+                                                        cx.notify();
+                                                    });
+                                                })
+                                                .detach();
+                                            } else {
+                                                crate::modules::app_manager::launch_command_in_terminal(
+                                                    &dev_path_m,
+                                                    &dev_name_for_log,
+                                                    &dev_cmd_m,
+                                                );
+                                                if let Some(rec) = this.app_mgr_runs.iter_mut().find(|r| r.id == run_id) {
+                                                    rec.status = crate::modules::app_manager::ProcessRunStatus::Success;
+                                                    rec.finished_at = Some(crate::modules::license_center::utc_now_iso8601());
+                                                }
+                                                cx.notify();
+                                            }
+                                        }),
+                                    ))
+                                    .child(menu_item(format!("am-m-prod-{}", proj.name), "app_mgr.run_prod", if prod_ready { theme.success } else { theme.muted }).on_click(
+                                        cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                            this.app_mgr_open_menu = None;
+                                            match &prod_run_menu {
+                                                Some(dir) => match crate::modules::app_manager::run_prod_executable(dir) {
+                                                    Ok(msg) => this.showcase_toast(ToastKind::Success, msg, cx),
+                                                    Err(err) => this.showcase_toast(ToastKind::Danger, err, cx),
+                                                },
+                                                None => this.showcase_toast(
+                                                    ToastKind::Danger,
+                                                    crate::i18n::t(this.settings.language, "app_mgr.need_prod_dir"),
+                                                    cx,
+                                                ),
+                                            }
+                                            cx.notify();
+                                        }),
+                                    ))
+                                    .child(menu_item(format!("am-m-bonly-{}", proj.name), "app_mgr.build_only", theme.text).on_click(
+                                        cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                            this.app_mgr_open_menu = None;
+                                            if this.app_mgr_deploy_busy.is_some() {
+                                                cx.notify();
+                                                return;
+                                            }
+                                            let bk = build_only_key.clone();
+                                            let bn = build_only_name.clone();
+                                            let src = build_only_src.clone();
+                                            let bc = build_only_cmd.clone();
+                                            let run_id = this.app_mgr_next_run_id;
+                                            this.app_mgr_next_run_id += 1;
+                                            let log_path = crate::modules::app_manager::app_log_path(
+                                                this.paths.as_ref().map(|p| p.data.as_path()),
+                                                &bn,
+                                                crate::modules::app_manager::ProcessRunKind::BuildDeploy,
+                                            );
+                                            this.app_mgr_runs.push(crate::modules::app_manager::ProcessRunRecord {
+                                                id: run_id,
+                                                app_name: bn,
+                                                app_key: bk.clone(),
+                                                kind: crate::modules::app_manager::ProcessRunKind::BuildDeploy,
+                                                status: crate::modules::app_manager::ProcessRunStatus::Running,
+                                                log_path: log_path.clone(),
+                                                started_at: crate::modules::license_center::utc_now_iso8601(),
+                                                finished_at: None,
+                                                exit_code: None,
+                                            });
+                                            this.app_mgr_deploy_busy = Some(bk);
+                                            cx.notify();
+                                            cx.spawn(async move |this, cx| {
+                                                let res = cx
+                                                    .background_executor()
+                                                    .spawn(async move {
+                                                        crate::modules::app_manager::build_only_logged(
+                                                            &src, &bc, &log_path,
+                                                        )
+                                                    })
+                                                    .await;
+                                                let _ = this.update(cx, |view, cx| {
+                                                    view.app_mgr_deploy_busy = None;
+                                                    if let Some(rec) = view.app_mgr_runs.iter_mut().find(|r| r.id == run_id) {
+                                                        rec.finished_at = Some(crate::modules::license_center::utc_now_iso8601());
+                                                        match &res {
+                                                            Ok(_) => {
+                                                                rec.exit_code = Some(0);
+                                                                rec.status = crate::modules::app_manager::ProcessRunStatus::Success;
+                                                            }
+                                                            Err(err) => {
+                                                                rec.status = crate::modules::app_manager::ProcessRunStatus::Error(err.clone());
+                                                            }
+                                                        }
+                                                    }
+                                                    match res {
+                                                        Ok(msg) => view.showcase_toast(ToastKind::Success, msg, cx),
+                                                        Err(err) => view.showcase_toast(ToastKind::Danger, err, cx),
+                                                    }
+                                                    cx.notify();
+                                                });
+                                            })
+                                            .detach();
+                                        }),
+                                    ))
+                                    .child(menu_item(format!("am-m-rsrc-{}", proj.name), "app_mgr.run_source_build", if source_built { theme.success } else { theme.muted }).on_click(
+                                        cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                            this.app_mgr_open_menu = None;
+                                            match crate::modules::app_manager::run_prod_executable(&run_src_path) {
+                                                Ok(msg) => this.showcase_toast(ToastKind::Success, msg, cx),
+                                                Err(err) => this.showcase_toast(ToastKind::Danger, err, cx),
+                                            }
+                                            cx.notify();
+                                        }),
+                                    ))
+                                    .child(menu_item(format!("am-m-copy-{}", proj.name), "app_mgr.copy_to_prod", if source_built { theme.text } else { theme.muted }).on_click(
+                                        cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                            this.app_mgr_open_menu = None;
+                                            let Some(dst) = copy_dst.clone() else {
+                                                this.showcase_toast(
+                                                    ToastKind::Danger,
+                                                    crate::i18n::t(this.settings.language, "app_mgr.need_prod_dir"),
+                                                    cx,
+                                                );
+                                                cx.notify();
+                                                return;
+                                            };
+                                            let src = copy_src.clone();
+                                            cx.spawn(async move |this, cx| {
+                                                let res = cx
+                                                    .background_executor()
+                                                    .spawn(async move {
+                                                        crate::modules::app_manager::copy_build_to_deploy_dir(&src, &dst)
+                                                    })
+                                                    .await;
+                                                let _ = this.update(cx, |view, cx| {
+                                                    match res {
+                                                        Ok(msg) => view.showcase_toast(ToastKind::Success, msg, cx),
+                                                        Err(err) => view.showcase_toast(ToastKind::Danger, err, cx),
+                                                    }
+                                                    cx.notify();
+                                                });
+                                            })
+                                            .detach();
+                                        }),
+                                    ))
+                                    .child(menu_item(format!("am-m-deploy-{}", proj.name), "app_mgr.build_deploy_prod", theme.accent).on_click(
+                                        cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                            this.app_mgr_open_menu = None;
+                                            let Some(dst) = deploy_dst.clone() else {
+                                                this.showcase_toast(
+                                                    ToastKind::Danger,
+                                                    crate::i18n::t(this.settings.language, "app_mgr.need_prod_dir"),
+                                                    cx,
+                                                );
+                                                cx.notify();
+                                                return;
+                                            };
+                                            if this.app_mgr_deploy_busy.is_some() {
+                                                cx.notify();
+                                                return;
+                                            }
+                                            let dk = deploy_key.clone();
+                                            let dn = deploy_name.clone();
+                                            let src = deploy_src.clone();
+                                            let bc = deploy_build_cmd.clone();
+                                            let dc = deploy_dev_cmd.clone();
+                                            let run_id = this.app_mgr_next_run_id;
+                                            this.app_mgr_next_run_id += 1;
+                                            let log_path = crate::modules::app_manager::app_log_path(
+                                                this.paths.as_ref().map(|p| p.data.as_path()),
+                                                &dn,
+                                                crate::modules::app_manager::ProcessRunKind::BuildDeploy,
+                                            );
+                                            this.app_mgr_runs.push(crate::modules::app_manager::ProcessRunRecord {
+                                                id: run_id,
+                                                app_name: dn,
+                                                app_key: dk.clone(),
+                                                kind: crate::modules::app_manager::ProcessRunKind::BuildDeploy,
+                                                status: crate::modules::app_manager::ProcessRunStatus::Running,
+                                                log_path: log_path.clone(),
+                                                started_at: crate::modules::license_center::utc_now_iso8601(),
+                                                finished_at: None,
+                                                exit_code: None,
+                                            });
+                                            this.app_mgr_deploy_busy = Some(dk.clone());
+                                            cx.notify();
+                                            cx.spawn(async move |this, cx| {
+                                                let dst_clone = dst.clone();
+                                                let bc_clone = bc.clone();
+                                                let lp_clone = log_path.clone();
+                                                let res = cx
+                                                    .background_executor()
+                                                    .spawn(async move {
+                                                        crate::modules::app_manager::build_and_deploy_prod_logged(
+                                                            &src,
+                                                            &dst_clone,
+                                                            &bc_clone,
+                                                            &lp_clone,
+                                                        )
+                                                    })
+                                                    .await;
+                                                let _ = this.update(cx, |view, cx| {
+                                                    view.app_mgr_deploy_busy = None;
+                                                    if let Some(rec) = view.app_mgr_runs.iter_mut().find(|r| r.id == run_id) {
+                                                        rec.finished_at = Some(crate::modules::license_center::utc_now_iso8601());
+                                                        match &res {
+                                                            Ok(_) => {
+                                                                rec.exit_code = Some(0);
+                                                                rec.status = crate::modules::app_manager::ProcessRunStatus::Success;
+                                                            }
+                                                            Err(err) => {
+                                                                rec.status = crate::modules::app_manager::ProcessRunStatus::Error(err.clone());
+                                                            }
+                                                        }
+                                                    }
+                                                    match res {
+                                                        Ok(msg) => {
+                                                            view.app_mgr_deploy_configs.insert(
+                                                                dk,
+                                                                crate::modules::app_manager::AppDeployConfig {
+                                                                    prod_dir: dst.display().to_string(),
+                                                                    dev_command: dc,
+                                                                    build_command: bc,
+                                                                    dev_port: None,
+                                                                    last_built_at: Some(crate::modules::license_center::utc_now_iso8601()),
+                                                                },
+                                                            );
+                                                            if let Some(p) = &view.paths {
+                                                                let _ = crate::modules::app_manager::save_deploy_configs(
+                                                                    &p.data,
+                                                                    &view.app_mgr_deploy_configs,
+                                                                );
+                                                            }
+                                                            view.showcase_toast(ToastKind::Success, msg, cx);
+                                                        }
+                                                        Err(err) => view.showcase_toast(ToastKind::Danger, err, cx),
+                                                    }
+                                                    cx.notify();
+                                                });
+                                            })
+                                            .detach();
+                                        }),
+                                    ))
+                                    .child(menu_item(format!("am-m-pplus-{}", proj.name), "app_mgr.port_plus", theme.text).on_click(
+                                        cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                            this.app_mgr_open_menu = None;
+                                            let mut next = port_plus_cfg.clone();
+                                            next.dev_port = Some(port_plus_base.saturating_add(1));
+                                            this.app_mgr_deploy_configs.insert(port_plus_key.clone(), next);
+                                            if let Some(p) = &this.paths {
+                                                let _ = crate::modules::app_manager::save_deploy_configs(
+                                                    &p.data,
+                                                    &this.app_mgr_deploy_configs,
+                                                );
+                                            }
+                                            cx.notify();
+                                        }),
+                                    ))
+                                    .child(menu_item(format!("am-m-pminus-{}", proj.name), "app_mgr.port_minus", theme.text).on_click(
+                                        cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                            this.app_mgr_open_menu = None;
+                                            let mut next = port_minus_cfg.clone();
+                                            next.dev_port = Some(port_minus_base.saturating_sub(1).max(1));
+                                            this.app_mgr_deploy_configs.insert(port_minus_key.clone(), next);
+                                            if let Some(p) = &this.paths {
+                                                let _ = crate::modules::app_manager::save_deploy_configs(
+                                                    &p.data,
+                                                    &this.app_mgr_deploy_configs,
+                                                );
+                                            }
+                                            cx.notify();
+                                        }),
+                                    ))
+                                    .child(menu_item(format!("am-m-osrc-{}", proj.name), "app_mgr.open_src", theme.text).on_click(
+                                        cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                            this.app_mgr_open_menu = None;
+                                            crate::modules::app_manager::open_folder(&src_open);
+                                            cx.notify();
+                                        }),
+                                    ))
+                                    .child(menu_item(format!("am-m-oprod-{}", proj.name), "app_mgr.open_prod", theme.text).on_click(
+                                        cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                            this.app_mgr_open_menu = None;
+                                            if let Some(d) = &prod_open {
+                                                crate::modules::app_manager::open_folder(d);
+                                            }
+                                            cx.notify();
+                                        }),
+                                    ))
+                                    .when(has_custom_prod, |d| {
+                                        d.child(menu_item(format!("am-m-rprod-{}", proj.name), "app_mgr.reset_prod_dir", theme.warning).on_click(
+                                            cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                                this.app_mgr_open_menu = None;
+                                                this.app_mgr_deploy_configs.insert(
+                                                    reset_key.clone(),
+                                                    crate::modules::app_manager::AppDeployConfig {
+                                                        prod_dir: String::new(),
+                                                        dev_command: reset_dev.clone(),
+                                                        build_command: reset_build.clone(),
+                                                        dev_port: None,
+                                                        last_built_at: None,
+                                                    },
+                                                );
+                                                if let Some(p) = &this.paths {
+                                                    let _ = crate::modules::app_manager::save_deploy_configs(
+                                                        &p.data,
+                                                        &this.app_mgr_deploy_configs,
+                                                    );
+                                                }
+                                                cx.notify();
+                                            }),
+                                        ))
+                                    })
+                                    .child(menu_item(format!("am-m-cprod-{}", proj.name), "app_mgr.custom_prod", theme.muted).on_click(
+                                        cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                            this.app_mgr_open_menu = None;
+                                            let ck = custom_key.clone();
+                                            let cd = custom_dev.clone();
+                                            let cb = custom_build.clone();
+                                            let receiver = cx.prompt_for_paths(PathPromptOptions {
+                                                files: false,
+                                                directories: true,
+                                                multiple: false,
+                                                prompt: Some(
+                                                    crate::i18n::t(this.settings.language, "app_mgr.custom_prod").into(),
+                                                ),
+                                            });
+                                            cx.spawn(async move |this, cx| {
+                                                let Ok(Ok(Some(paths))) = receiver.await else {
+                                                    return;
+                                                };
+                                                let Some(dir) = paths.into_iter().next() else {
+                                                    return;
+                                                };
+                                                let _ = this.update(cx, |view, cx| {
+                                                    view.app_mgr_deploy_configs.insert(
+                                                        ck,
+                                                        crate::modules::app_manager::AppDeployConfig {
+                                                            prod_dir: dir.display().to_string(),
+                                                            dev_command: cd,
+                                                            build_command: cb,
+                                                            dev_port: None,
+                                                            last_built_at: None,
+                                                        },
+                                                    );
+                                                    if let Some(p) = &view.paths {
+                                                        let _ = crate::modules::app_manager::save_deploy_configs(
+                                                            &p.data,
+                                                            &view.app_mgr_deploy_configs,
+                                                        );
+                                                    }
+                                                    cx.notify();
+                                                });
+                                            })
+                                            .detach();
+                                        }),
+                                    )),
+                            ),
+                    )
+                    .with_priority(800);
+                    more_wrap = more_wrap.child(popover);
+                }
+
+                let path_sub = match &prod_dir_opt {
+                    Some(pd) => format!("{}  ->  {}", proj.path.display(), pd.display()),
+                    None => proj.path.display().to_string(),
+                };
+
+                proj_rows = proj_rows.child(
+                    widgets::card(&theme)
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.))
+                        .px(px(12.))
+                        .py(px(8.))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .min_w(px(0.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .child(
+                                            div()
+                                                .text_size(px(13.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(theme.text)
+                                                .child(proj.name.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.))
+                                                .text_color(theme.accent)
+                                                .child(stack_label),
+                                        )
+                                        .when_some(port_badge_text, |d, pt| {
+                                            d.child(
+                                                div()
+                                                    .text_size(px(10.))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(theme.muted)
+                                                    .child(pt),
+                                            )
+                                        })
+                                        .child(
+                                            div()
+                                                .text_size(px(10.))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(status_color)
+                                                .child(status_text),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(theme.muted)
+                                        .child(widgets::truncate(&path_sub, 86)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .when_some(log_btn_opt, |d, btn| d.child(btn))
+                                .child(primary_btn)
+                                .child(more_wrap),
+                        ),
+                );
+            }
+            root = root.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(proj_header)
+                    .child(
+                        div()
+                            .relative()
+                            .w_full()
+                            .child(proj_rows)
+                            .child(widgets::scrollbar_overlay(
+                                "app-mgr-projects-scrollbar",
+                                self.app_mgr_projects_scroll.clone(),
+                                theme,
+                            )),
+                    ),
+            );
+        }
+
+        if let Some(disc) = &self.app_mgr_discovery {
+            let mut disc_section = div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.text)
+                                .child(crate::i18n::t(lang, "app_mgr.discover_heading")),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(theme.muted)
+                                .child(disc.source_root.display().to_string()),
+                        ),
+                );
+            for stack in &disc.stacks {
+                let mut card_body = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.accent)
+                            .child(crate::modules::app_manager::format_stack_suggestion(stack)),
+                    );
+                if !stack.evidence.is_empty() {
+                    card_body = card_body.child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(theme.muted)
+                            .child(
+                                crate::i18n::t(lang, "app_mgr.discover_evidence")
+                                    .replace("{}", &stack.evidence.join(", ")),
+                            ),
+                    );
+                }
+                if let Some(hint) = &stack.build_hint {
+                    card_body = card_body.child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(theme.text)
+                            .child(crate::i18n::t(lang, "app_mgr.discover_hint").replace("{}", hint)),
+                    );
+                }
+                disc_section = disc_section.child(widgets::card(&theme).p(px(12.)).child(card_body));
+            }
+            root = root.child(disc_section);
         }
 
         if let Some(report) = &snap.doctor {
@@ -4397,15 +5657,40 @@ impl AppView {
         let meta = crate::modules::module_meta(crate::modules::ModuleId::DataManager);
         let snap = &self.data_manager;
 
+        let refresh_label = if self.data_mgr_refresh_busy {
+            crate::i18n::t(lang, "win_care.refreshing")
+        } else {
+            crate::i18n::t(lang, "common.refresh")
+        };
         let refresh_btn = widgets::icon_button(
             "data-mgr-refresh",
             Icon::RefreshCw,
-            crate::i18n::t(lang, "common.refresh"),
+            refresh_label,
             &theme,
         )
         .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-            this.data_manager = crate::modules::data_manager::DataManagerSnapshot::load_native();
+            if this.data_mgr_refresh_busy {
+                return;
+            }
+            this.data_mgr_refresh_busy = true;
+            let data_dir = this.paths.as_ref().map(|p| p.data.clone());
             cx.notify();
+            cx.spawn(async move |this, cx| {
+                let fresh = cx
+                    .background_executor()
+                    .spawn(async move {
+                        crate::modules::data_manager::DataManagerSnapshot::load_native_with_profiles(
+                            data_dir.as_deref(),
+                        )
+                    })
+                    .await;
+                let _ = this.update(cx, |view, cx| {
+                    view.data_manager = fresh;
+                    view.data_mgr_refresh_busy = false;
+                    cx.notify();
+                });
+            })
+            .detach();
         }));
 
         let data_config_btn = widgets::icon_button(
@@ -4419,10 +5704,29 @@ impl AppView {
             cx.notify();
         }));
 
+        let add_header_btn = widgets::icon_button(
+            "data-mgr-add-header",
+            Icon::Plus,
+            crate::i18n::t(lang, "data_mgr.add_header"),
+            &theme,
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+            let (def_name, def_endpoint) = this.dm_new_provider.default_local_fields();
+            this.dm_new_env = crate::modules::data_manager::Environment::Local;
+            this.dm_name_input
+                .update(cx, |i, cx| i.set_content(def_name, window, cx));
+            this.dm_endpoint_input
+                .update(cx, |i, cx| i.set_content(def_endpoint, window, cx));
+            this.dm_secret_input.update(cx, |i, cx| i.clear(window, cx));
+            this.dm_add_modal_open = true;
+            cx.notify();
+        }));
+
         let header_actions = div()
             .flex()
             .items_center()
             .gap(px(8.))
+            .child(add_header_btn)
             .child(data_config_btn)
             .child(refresh_btn)
             .into_any_element();
@@ -4480,6 +5784,39 @@ impl AppView {
             } else {
                 "data_mgr.adapter_pending"
             };
+            let mut right_controls = div().flex().items_center().gap(px(8.)).child(
+                div()
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if p.native_adapter_ready {
+                        theme.success
+                    } else {
+                        theme.muted
+                    })
+                    .child(crate::i18n::t(lang, status_key)),
+            );
+            if p.id != crate::modules::data_manager::ProviderId::Sqlite {
+                let target_provider = p.id;
+                let add_icon_btn = widgets::icon_button(
+                    format!("dm-add-for-{}", p.id.as_str()),
+                    Icon::Plus,
+                    "+",
+                    &theme,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    let (def_name, def_endpoint) = target_provider.default_local_fields();
+                    this.dm_new_provider = target_provider;
+                    this.dm_new_env = crate::modules::data_manager::Environment::Local;
+                    this.dm_name_input
+                        .update(cx, |i, cx| i.set_content(def_name, window, cx));
+                    this.dm_endpoint_input
+                        .update(cx, |i, cx| i.set_content(def_endpoint, window, cx));
+                    this.dm_secret_input.update(cx, |i, cx| i.clear(window, cx));
+                    this.dm_add_modal_open = true;
+                    cx.notify();
+                }));
+                right_controls = right_controls.child(add_icon_btn);
+            }
             provider_list = provider_list.child(
                 widgets::card(&theme)
                     .flex_row()
@@ -4505,18 +5842,508 @@ impl AppView {
                                     .child(format!("{} · {}", p.id.as_str(), p.category)),
                             ),
                     )
+                    .child(right_controls),
+            );
+        }
+
+        let mut connections_section = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.text)
+                    .child(format!(
+                        "{} ({})",
+                        crate::i18n::t(lang, "data_mgr.connections_heading"),
+                        snap.profiles.len()
+                    )),
+            );
+        if snap.profiles.is_empty() {
+            connections_section = connections_section.child(
+                widgets::card(&theme).p(px(12.)).child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(theme.muted)
+                        .child(crate::i18n::t(lang, "data_mgr.connections_empty")),
+                ),
+            );
+        } else {
+            for profile in &snap.profiles {
+                let profile_id = profile.id.clone();
+                let remove_btn = widgets::icon_button(
+                    format!("dm-rm-{}", profile.id),
+                    Icon::Trash2,
+                    crate::i18n::t(lang, "data_mgr.remove_btn"),
+                    &theme,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                    if crate::modules::data_manager::remove_profile(
+                        &mut this.data_manager.profiles,
+                        &profile_id,
+                    ) {
+                        if let Some(paths) = &this.paths {
+                            let _ = crate::modules::data_manager::save_profiles(
+                                &paths.data,
+                                &this.data_manager.profiles,
+                            );
+                        }
+                        this.showcase_toast(
+                            ToastKind::Info,
+                            crate::i18n::t(this.settings.language, "data_mgr.removed"),
+                            cx,
+                        );
+                    }
+                    cx.notify();
+                }));
+
+                let mut sub = format!(
+                    "{} · {} · {}",
+                    profile.provider_id.display_name(),
+                    profile.environment.label(),
+                    profile.endpoint_hint
+                );
+                if let Some(sec) = &profile.secret_ref {
+                    sub.push_str(&format!(" · {sec}"));
+                }
+
+                connections_section = connections_section.child(
+                    widgets::card(&theme)
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.))
+                        .p(px(12.))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .min_w(px(0.))
+                                .child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.text)
+                                        .child(profile.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(theme.muted)
+                                        .child(widgets::truncate(&sub, 90)),
+                                ),
+                        )
+                        .child(remove_btn),
+                );
+            }
+        }
+
+        let mongo_root = if self.dm_backup.target_dir.trim().is_empty() {
+            std::path::PathBuf::from(crate::modules::data_manager::DEFAULT_MONGO_BACKUP_ROOT)
+        } else {
+            std::path::PathBuf::from(self.dm_backup.target_dir.trim())
+        };
+        let mut mongo_section = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.text)
+                            .child(crate::i18n::t(lang, "data_mgr.mongo_heading")),
+                    )
                     .child(
                         div()
                             .text_size(px(11.))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(if p.native_adapter_ready {
+                            .text_color(if self.dm_mongo_tools.is_ready() {
                                 theme.success
                             } else {
-                                theme.muted
+                                theme.warning
                             })
-                            .child(crate::i18n::t(lang, status_key)),
+                            .child(if self.dm_mongo_tools.is_ready() {
+                                crate::i18n::t(lang, "data_mgr.mongo_tools_ready")
+                            } else {
+                                crate::i18n::t(lang, "data_mgr.mongo_tools_missing")
+                            }),
                     ),
             );
+        if self.dm_mongo_projects.is_empty() {
+            mongo_section = mongo_section.child(
+                widgets::card(&theme).p(px(12.)).child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(theme.muted)
+                        .child(crate::i18n::t(lang, "data_mgr.mongo_empty")),
+                ),
+            );
+        } else {
+            for mp in &self.dm_mongo_projects {
+                let atlas_count = crate::modules::data_manager::list_mongo_backups(
+                    &mongo_root,
+                    &mp.project_name,
+                    "Atlas",
+                )
+                .len();
+                let local_count = crate::modules::data_manager::list_mongo_backups(
+                    &mongo_root,
+                    &mp.project_name,
+                    "Local",
+                )
+                .len();
+                let busy = self.dm_mongo_busy.as_deref() == Some(mp.id.as_str());
+                let masked_atlas = crate::modules::data_manager::mask_mongo_uri(&mp.atlas_uri);
+
+                let dump_bin = self.dm_mongo_tools.mongodump.clone();
+                let mp_ba = mp.clone();
+                let root_ba = mongo_root.clone();
+                let backup_atlas_btn = widgets::icon_button(
+                    format!("mg-ba-{}", mp.id),
+                    Icon::Download,
+                    if busy {
+                        crate::i18n::t(lang, "data_mgr.mongo_busy")
+                    } else {
+                        crate::i18n::t(lang, "data_mgr.mongo_backup_atlas")
+                    },
+                    &theme,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                    let Some(bin) = dump_bin.clone() else {
+                        this.showcase_toast(
+                            ToastKind::Danger,
+                            crate::i18n::t(this.settings.language, "data_mgr.mongo_tools_missing"),
+                            cx,
+                        );
+                        return;
+                    };
+                    if this.dm_mongo_busy.is_some() {
+                        return;
+                    }
+                    let id = mp_ba.id.clone();
+                    let pname = mp_ba.project_name.clone();
+                    let uri = mp_ba.atlas_uri.clone();
+                    let db = mp_ba.atlas_db.clone();
+                    let out_dir = crate::modules::data_manager::mongo_backup_dir(
+                        &root_ba,
+                        &pname,
+                        "Atlas",
+                    )
+                    .join(crate::modules::data_manager::backup_timestamp_folder());
+                    let log_path = crate::modules::data_manager::mongo_log_path(
+                        this.paths.as_ref().map(|p| p.data.as_path()),
+                        &pname,
+                        "backup-atlas",
+                    );
+                    this.dm_mongo_busy = Some(id);
+                    this.dm_mongo_last_log = Some((format!("{pname} Atlas"), log_path.clone()));
+                    cx.notify();
+                    cx.spawn(async move |this, cx| {
+                        let res = cx
+                            .background_executor()
+                            .spawn(async move {
+                                crate::modules::data_manager::run_mongodump_hidden(
+                                    &bin, &uri, &db, &out_dir, &log_path,
+                                )
+                            })
+                            .await;
+                        let _ = this.update(cx, |view, cx| {
+                            view.dm_mongo_busy = None;
+                            match res {
+                                Ok(()) => view.showcase_toast(
+                                    ToastKind::Success,
+                                    crate::i18n::t(view.settings.language, "data_mgr.mongo_backup_ok"),
+                                    cx,
+                                ),
+                                Err(err) => view.showcase_toast(ToastKind::Danger, err, cx),
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                }));
+
+                let menu_open = self.dm_open_menu.as_deref() == Some(mp.id.as_str());
+                let mk_menu_item = |id: String, label: &'static str, color: Hsla| {
+                    div()
+                        .id(id)
+                        .cursor_pointer()
+                        .w_full()
+                        .px(px(10.))
+                        .py(px(7.))
+                        .rounded(theme.r(4.))
+                        .hover(|s| s.bg(theme.bg_alt))
+                        .text_size(px(12.))
+                        .text_color(color)
+                        .child(crate::i18n::t(lang, label))
+                };
+
+                let dump_bin_l = self.dm_mongo_tools.mongodump.clone();
+                let mp_bl = mp.clone();
+                let root_bl = mongo_root.clone();
+                let dump_bin_s = self.dm_mongo_tools.mongodump.clone();
+                let restore_bin_s = self.dm_mongo_tools.mongorestore.clone();
+                let mp_s = mp.clone();
+                let root_s = mongo_root.clone();
+                let open_dir = mongo_root.join(&mp.project_name);
+                let del_id = mp.id.clone();
+                let log_opt = self
+                    .dm_mongo_last_log
+                    .as_ref()
+                    .filter(|(label, _)| label.starts_with(&mp.project_name))
+                    .cloned();
+
+                let more_id = mp.id.clone();
+                let more_btn = widgets::icon_button(
+                    format!("mg-more-{}", mp.id),
+                    Icon::Ellipsis,
+                    "...",
+                    &theme,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                    if this.dm_open_menu.as_deref() == Some(more_id.as_str()) {
+                        this.dm_open_menu = None;
+                    } else {
+                        this.dm_open_menu = Some(more_id.clone());
+                    }
+                    cx.notify();
+                }));
+
+                let mut more_wrap = div().relative().child(more_btn);
+                if menu_open {
+                    let popover = deferred(
+                        anchored()
+                            .anchor(Anchor::TopRight)
+                            .offset(point(px(0.), px(4.)))
+                            .snap_to_window()
+                            .child(
+                                div()
+                                    .w(px(210.))
+                                    .p(px(4.))
+                                    .bg(theme.surface)
+                                    .border_1()
+                                    .border_color(theme.border_strong)
+                                    .rounded(theme.r(8.))
+                                    .when(theme.shadows_enabled, |s| s.shadow_lg())
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.))
+                                    .child(mk_menu_item(format!("mg-m-bl-{}", mp.id), "data_mgr.mongo_backup_local", theme.text).on_click(
+                                        cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                            this.dm_open_menu = None;
+                                            let Some(bin) = dump_bin_l.clone() else {
+                                                this.showcase_toast(
+                                                    ToastKind::Danger,
+                                                    crate::i18n::t(this.settings.language, "data_mgr.mongo_tools_missing"),
+                                                    cx,
+                                                );
+                                                cx.notify();
+                                                return;
+                                            };
+                                            if this.dm_mongo_busy.is_some() {
+                                                cx.notify();
+                                                return;
+                                            }
+                                            let id = mp_bl.id.clone();
+                                            let pname = mp_bl.project_name.clone();
+                                            let uri = mp_bl.local_uri.clone();
+                                            let db = mp_bl.local_db.clone();
+                                            let out_dir = crate::modules::data_manager::mongo_backup_dir(&root_bl, &pname, "Local")
+                                                .join(crate::modules::data_manager::backup_timestamp_folder());
+                                            let log_path = crate::modules::data_manager::mongo_log_path(
+                                                this.paths.as_ref().map(|p| p.data.as_path()),
+                                                &pname,
+                                                "backup-local",
+                                            );
+                                            this.dm_mongo_busy = Some(id);
+                                            this.dm_mongo_last_log = Some((format!("{pname} Local"), log_path.clone()));
+                                            cx.notify();
+                                            cx.spawn(async move |this, cx| {
+                                                let res = cx
+                                                    .background_executor()
+                                                    .spawn(async move {
+                                                        crate::modules::data_manager::run_mongodump_hidden(
+                                                            &bin, &uri, &db, &out_dir, &log_path,
+                                                        )
+                                                    })
+                                                    .await;
+                                                let _ = this.update(cx, |view, cx| {
+                                                    view.dm_mongo_busy = None;
+                                                    match res {
+                                                        Ok(()) => view.showcase_toast(
+                                                            ToastKind::Success,
+                                                            crate::i18n::t(view.settings.language, "data_mgr.mongo_backup_ok"),
+                                                            cx,
+                                                        ),
+                                                        Err(err) => view.showcase_toast(ToastKind::Danger, err, cx),
+                                                    }
+                                                    cx.notify();
+                                                });
+                                            })
+                                            .detach();
+                                        }),
+                                    ))
+                                    .child(mk_menu_item(format!("mg-m-sync-{}", mp.id), "data_mgr.mongo_sync_a2l", theme.accent).on_click(
+                                        cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                            this.dm_open_menu = None;
+                                            let (Some(dbin), Some(rbin)) = (dump_bin_s.clone(), restore_bin_s.clone()) else {
+                                                this.showcase_toast(
+                                                    ToastKind::Danger,
+                                                    crate::i18n::t(this.settings.language, "data_mgr.mongo_tools_missing"),
+                                                    cx,
+                                                );
+                                                cx.notify();
+                                                return;
+                                            };
+                                            if this.dm_mongo_busy.is_some() {
+                                                cx.notify();
+                                                return;
+                                            }
+                                            let id = mp_s.id.clone();
+                                            let pname = mp_s.project_name.clone();
+                                            let a_uri = mp_s.atlas_uri.clone();
+                                            let a_db = mp_s.atlas_db.clone();
+                                            let l_uri = mp_s.local_uri.clone();
+                                            let l_db = mp_s.local_db.clone();
+                                            let out_dir = crate::modules::data_manager::mongo_backup_dir(&root_s, &pname, "Atlas")
+                                                .join(crate::modules::data_manager::backup_timestamp_folder());
+                                            let log_path = crate::modules::data_manager::mongo_log_path(
+                                                this.paths.as_ref().map(|p| p.data.as_path()),
+                                                &pname,
+                                                "sync",
+                                            );
+                                            this.dm_mongo_busy = Some(id);
+                                            this.dm_mongo_last_log = Some((format!("{pname} Sync"), log_path.clone()));
+                                            cx.notify();
+                                            cx.spawn(async move |this, cx| {
+                                                let res = cx
+                                                    .background_executor()
+                                                    .spawn(async move {
+                                                        crate::modules::data_manager::run_mongodump_hidden(
+                                                            &dbin, &a_uri, &a_db, &out_dir, &log_path,
+                                                        )?;
+                                                        let db_folder = out_dir.join(&a_db);
+                                                        crate::modules::data_manager::run_mongorestore_hidden(
+                                                            &rbin, &l_uri, &l_db, &db_folder, &log_path,
+                                                        )
+                                                    })
+                                                    .await;
+                                                let _ = this.update(cx, |view, cx| {
+                                                    view.dm_mongo_busy = None;
+                                                    match res {
+                                                        Ok(()) => view.showcase_toast(
+                                                            ToastKind::Success,
+                                                            crate::i18n::t(view.settings.language, "data_mgr.mongo_sync_ok"),
+                                                            cx,
+                                                        ),
+                                                        Err(err) => view.showcase_toast(ToastKind::Danger, err, cx),
+                                                    }
+                                                    cx.notify();
+                                                });
+                                            })
+                                            .detach();
+                                        }),
+                                    ))
+                                    .child(mk_menu_item(format!("mg-m-dir-{}", mp.id), "data_mgr.mongo_open_dir", theme.text).on_click(
+                                        cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                            this.dm_open_menu = None;
+                                            crate::modules::app_manager::open_folder(&open_dir);
+                                            cx.notify();
+                                        }),
+                                    ))
+                                    .when_some(log_opt, |d, (lt, lp)| {
+                                        d.child(mk_menu_item(format!("mg-m-log-{}", mp.id), "app_mgr.open_log", theme.text).on_click(
+                                            cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                                this.dm_open_menu = None;
+                                                let shell = crate::services::shell::resolve_shell(
+                                                    &this.settings.preferred_shell,
+                                                    &this.detected_shells,
+                                                );
+                                                crate::services::shell::open_log_tail_window(
+                                                    shell.as_ref(),
+                                                    &lp,
+                                                    &lt,
+                                                );
+                                                cx.notify();
+                                            }),
+                                        ))
+                                    })
+                                    .child(mk_menu_item(format!("mg-m-del-{}", mp.id), "data_mgr.remove_btn", theme.danger).on_click(
+                                        cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                            this.dm_open_menu = None;
+                                            this.dm_mongo_projects.retain(|p| p.id != del_id);
+                                            if let Some(paths) = &this.paths {
+                                                let _ = crate::modules::data_manager::save_mongo_projects(
+                                                    &paths.data,
+                                                    &this.dm_mongo_projects,
+                                                );
+                                            }
+                                            this.showcase_toast(
+                                                ToastKind::Info,
+                                                crate::i18n::t(this.settings.language, "data_mgr.mongo_deleted"),
+                                                cx,
+                                            );
+                                            cx.notify();
+                                        }),
+                                    )),
+                            ),
+                    )
+                    .with_priority(800);
+                    more_wrap = more_wrap.child(popover);
+                }
+
+                mongo_section = mongo_section.child(
+                    widgets::card(&theme)
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.))
+                        .p(px(12.))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .min_w(px(0.))
+                                .child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.text)
+                                        .child(format!(
+                                            "{}  (Atlas: {atlas_count} · Local: {local_count})",
+                                            mp.project_name
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(theme.muted)
+                                        .child(widgets::truncate(&masked_atlas, 78)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(backup_atlas_btn)
+                                .child(more_wrap),
+                        ),
+                );
+            }
         }
 
         let mut root = div()
@@ -4530,7 +6357,8 @@ impl AppView {
                 Some(header_actions),
             ))
             .child(crate::components::bento_grid::render(3, tiles))
-            .child(provider_list);
+            .child(mongo_section)
+            .child(connections_section);
 
         if let Some(inspect) = &snap.sqlite_inspect {
             let mut section = div().flex().flex_col().gap(px(8.)).child(
@@ -4588,15 +6416,37 @@ impl AppView {
         let meta = crate::modules::module_meta(crate::modules::ModuleId::WindowsCare);
         let snap = &self.windows_care;
 
+        let refresh_label = if self.win_care_refresh_busy {
+            crate::i18n::t(lang, "win_care.refreshing")
+        } else {
+            crate::i18n::t(lang, "common.refresh")
+        };
         let refresh_btn = widgets::icon_button(
             "win-care-refresh",
             Icon::RefreshCw,
-            crate::i18n::t(lang, "common.refresh"),
+            refresh_label,
             &theme,
         )
         .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-            this.windows_care = crate::modules::windows_care::WindowsCareSnapshot::load_native();
+            if this.win_care_refresh_busy {
+                return;
+            }
+            this.win_care_refresh_busy = true;
             cx.notify();
+            cx.spawn(async move |this, cx| {
+                let snap = cx
+                    .background_executor()
+                    .spawn(async move {
+                        crate::modules::windows_care::WindowsCareSnapshot::load_native()
+                    })
+                    .await;
+                let _ = this.update(cx, |view, cx| {
+                    view.windows_care = snap;
+                    view.win_care_refresh_busy = false;
+                    cx.notify();
+                });
+            })
+            .detach();
         }));
 
         let wc_config_btn = widgets::icon_button(
@@ -4658,12 +6508,31 @@ impl AppView {
             ),
         ];
 
+        let (total_reclaim, total_truncated) = snap.total_reclaimable_bytes();
+        let total_label = crate::i18n::t(lang, "win_care.total_reclaimable").replace(
+            "{}",
+            &crate::modules::windows_care::format_bytes(total_reclaim, total_truncated),
+        );
         let mut list = div().flex().flex_col().gap(px(8.)).child(
             div()
-                .text_size(px(12.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.text)
-                .child(crate::i18n::t(lang, "win_care.cleanup_preview")),
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.text)
+                        .child(crate::i18n::t(lang, "win_care.cleanup_preview")),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.accent)
+                        .child(total_label),
+                ),
         );
 
         for row in &snap.cleanup_preview {
@@ -4722,14 +6591,66 @@ impl AppView {
                                     .child(privilege_label),
                             )
                             .child(div().text_size(px(10.)).text_color(theme.muted).child(
-                                if row.exists {
-                                    "exists"
-                                } else {
-                                    "special / missing"
+                                match row.size_bytes {
+                                    Some(sz) => crate::modules::windows_care::format_bytes(
+                                        sz,
+                                        row.size_truncated,
+                                    ),
+                                    None if row.exists => "exists".to_string(),
+                                    None => "special / missing".to_string(),
                                 },
                             )),
                     ),
             );
+        }
+
+        let admin_label = crate::i18n::t(lang, "quick_launch.as_admin");
+        let admin_toggle = widgets::checkbox(
+            "wc-quick-launch-admin",
+            self.quick_launch_as_admin,
+            false,
+            admin_label,
+            &theme,
+        )
+        .label(admin_label)
+        .on_click(cx.listener(|this, checked: &bool, _window, cx| {
+            this.quick_launch_as_admin = *checked;
+            cx.notify();
+        }));
+
+        let mut quick_launch = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.text)
+                            .child(crate::i18n::t(lang, "quick_launch.heading")),
+                    )
+                    .child(admin_toggle),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(theme.muted)
+                    .child(crate::i18n::t(lang, "quick_launch.note")),
+            );
+        for cmd in crate::modules::windows_care::QUICK_LAUNCH_WINCARE {
+            quick_launch = quick_launch.child(self.quick_launch_card(
+                cmd.id,
+                cmd.label,
+                cmd.command,
+                &theme,
+                cx,
+            ));
         }
 
         div()
@@ -4743,6 +6664,7 @@ impl AppView {
                 Some(wc_header_actions),
             ))
             .child(crate::components::bento_grid::render(3, tiles))
+            .child(quick_launch)
             .child(list)
     }
 
@@ -4752,15 +6674,37 @@ impl AppView {
         let meta = crate::modules::module_meta(crate::modules::ModuleId::LicenseCenter);
         let snap = &self.license_center;
 
+        let refresh_label = if self.license_refresh_busy {
+            crate::i18n::t(lang, "win_care.refreshing")
+        } else {
+            crate::i18n::t(lang, "common.refresh")
+        };
         let refresh_btn = widgets::icon_button(
             "license-refresh",
             Icon::RefreshCw,
-            crate::i18n::t(lang, "common.refresh"),
+            refresh_label,
             &theme,
         )
         .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-            this.license_center = crate::modules::license_center::LicenseSnapshot::load_native();
+            if this.license_refresh_busy {
+                return;
+            }
+            this.license_refresh_busy = true;
             cx.notify();
+            cx.spawn(async move |this, cx| {
+                let snap = cx
+                    .background_executor()
+                    .spawn(async move {
+                        crate::modules::license_center::LicenseSnapshot::load_native()
+                    })
+                    .await;
+                let _ = this.update(cx, |view, cx| {
+                    view.license_center = snap;
+                    view.license_refresh_busy = false;
+                    cx.notify();
+                });
+            })
+            .detach();
         }));
 
         let lic_config_btn = widgets::icon_button(
@@ -4862,6 +6806,53 @@ impl AppView {
             }
         }
 
+        let lic_admin_label = crate::i18n::t(lang, "quick_launch.as_admin");
+        let lic_admin_toggle = widgets::checkbox(
+            "lic-quick-launch-admin",
+            self.quick_launch_as_admin,
+            false,
+            lic_admin_label,
+            &theme,
+        )
+        .label(lic_admin_label)
+        .on_click(cx.listener(|this, checked: &bool, _window, cx| {
+            this.quick_launch_as_admin = *checked;
+            cx.notify();
+        }));
+
+        let quick_launch = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.text)
+                            .child(crate::i18n::t(lang, "quick_launch.heading")),
+                    )
+                    .child(lic_admin_toggle),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(theme.muted)
+                    .child(crate::i18n::t(lang, "quick_launch.note")),
+            )
+            .child(self.quick_launch_card(
+                "license-check-ps",
+                "Check-License.ps1 (Windows & Office IT Inventory)",
+                crate::modules::license_center::QUICK_LAUNCH_LICENSE_CMD,
+                &theme,
+                cx,
+            ));
+
         div()
             .flex()
             .flex_col()
@@ -4873,8 +6864,97 @@ impl AppView {
                 Some(lic_header_actions),
             ))
             .child(crate::components::bento_grid::render(3, tiles))
+            .child(quick_launch)
             .child(office_section)
             .child(guidance_list)
+    }
+
+    fn quick_launch_card(
+        &self,
+        id_prefix: &'static str,
+        label: &'static str,
+        command: &'static str,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = *theme;
+        let lang = self.settings.language;
+        let copy_btn = widgets::icon_button(
+            format!("{id_prefix}-copy"),
+            Icon::Copy,
+            crate::i18n::t(lang, "quick_launch.copy"),
+            &theme,
+        )
+        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(command.to_string()));
+            this.showcase_toast(
+                ToastKind::Success,
+                crate::i18n::t(lang, "quick_launch.copied"),
+                cx,
+            );
+        }));
+
+        let run_btn = widgets::icon_button(
+            format!("{id_prefix}-run"),
+            Icon::Rocket,
+            crate::i18n::t(lang, "quick_launch.run"),
+            &theme,
+        )
+        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+            let as_admin = this.quick_launch_as_admin;
+            let body = if as_admin {
+                format!(
+                    "{}{command}",
+                    crate::i18n::t(this.settings.language, "dialog.run_powershell.admin_note")
+                )
+            } else {
+                command.to_string()
+            };
+            this.open_confirm_dialog(
+                DialogKind::RunPowerShell { command, as_admin },
+                "dialog.run_powershell.title",
+                body,
+                "dialog.run_powershell.confirm",
+                false,
+                cx,
+            );
+        }));
+
+        widgets::card(&theme)
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .p(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.text)
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(copy_btn)
+                            .child(run_btn),
+                    ),
+            )
+            .child(
+                div()
+                    .bg(theme.bg_alt)
+                    .p(px(8.))
+                    .text_size(px(11.))
+                    .text_color(theme.muted)
+                    .child(command),
+            )
     }
 
     #[allow(dead_code)]
@@ -4945,137 +7025,317 @@ impl AppView {
     fn overview_screen(&mut self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *theme;
         let lang = self.settings.language;
-        let storage_bytes: u64 = self.storage_usage.iter().map(|usage| usage.bytes).sum();
         let latest = self.resources.latest();
-        let cpu = latest.map(|sample| sample.cpu_percent).unwrap_or(0.0);
-        let memory = latest.map(|sample| sample.memory_mb).unwrap_or(0.0);
-        let update_detail = match self.updates.release() {
-            Some(release) => crate::i18n::t(lang, "overview.updates_available")
-                .replacen("{}", &release.version.to_string(), 1)
-                .replacen("{}", self.updates.channel().label(), 1),
-            None => crate::i18n::t(lang, "overview.updates_channel").replacen(
-                "{}",
-                self.updates.channel().label(),
-                1,
-            ),
+        let cpu = latest.map(|s| s.cpu_percent).unwrap_or(0.0);
+        let mem_mb = latest.map(|s| s.memory_mb).unwrap_or(0.0);
+        let total_mem_mb = latest.map(|s| s.total_memory_mb).unwrap_or(0.0);
+        let mem_pct = latest.map(|s| s.memory_percent).unwrap_or(0.0);
+        let mem_used_gb = mem_mb / 1024.0;
+        let mem_total_gb = total_mem_mb / 1024.0;
+        let storage_bytes: u64 = self.storage_usage.iter().map(|u| u.bytes).sum();
+        let active_ports = self.app_manager.active_port_count();
+        let (reclaim_bytes, reclaim_trunc) = self.windows_care.total_reclaimable_bytes();
+        let reclaim_text =
+            crate::modules::windows_care::format_bytes(reclaim_bytes, reclaim_trunc);
+        let ytdlp_snap = self.ytdlp.snapshot();
+        let ytdlp_active = ytdlp_snap
+            .jobs
+            .iter()
+            .filter(|j| {
+                matches!(
+                    j.status,
+                    crate::modules::ytdlp::JobStatus::Queued
+                        | crate::modules::ytdlp::JobStatus::Running { .. }
+                )
+            })
+            .count();
+
+        let kpi_tile = |label: SharedString, value: SharedString, detail: SharedString, color: Hsla| {
+            widgets::card(&theme)
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .p(px(14.))
+                .child(div().text_size(px(11.)).text_color(theme.muted).child(label))
+                .child(
+                    div()
+                        .text_size(px(20.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(color)
+                        .child(value),
+                )
+                .child(div().text_size(px(11.)).text_color(theme.muted).child(detail))
+                .into_any_element()
         };
 
-        let metrics = div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .gap(px(12.))
-            .child(card::metric(
-                crate::i18n::t(lang, "overview.downloads"),
-                crate::i18n::t(lang, "overview.downloads_active").replacen(
-                    "{}",
-                    &self.downloads.active_count().to_string(),
-                    1,
-                ),
-                crate::i18n::t(lang, "overview.downloads_detail")
-                    .replacen("{}", &self.downloads.completed_count().to_string(), 1)
-                    .replacen("{}", &self.downloads.jobs().len().to_string(), 1),
-                &theme,
-            ))
-            .child(card::metric(
-                crate::i18n::t(lang, "overview.task_queue"),
-                crate::i18n::t(lang, "overview.task_running").replacen(
-                    "{}",
-                    &self.task_running_count().to_string(),
-                    1,
-                ),
-                crate::i18n::t(lang, "overview.task_detail")
-                    .replacen(
-                        "{:.0}",
-                        &format!("{:.0}", self.task_overall_progress() * 100.0),
-                        1,
-                    )
-                    .replacen("{}", &self.task_completed_count().to_string(), 1),
-                &theme,
-            ))
-            .child(card::metric(
-                crate::i18n::t(lang, "overview.updates"),
-                self.updates.phase().label(),
-                update_detail,
-                &theme,
-            ))
-            .child(card::metric(
-                crate::i18n::t(lang, "overview.app_storage"),
-                widgets::format_bytes(storage_bytes),
-                crate::i18n::t(lang, "overview.storage_tracked").replacen(
-                    "{}",
-                    &self.storage_usage.len().to_string(),
-                    1,
-                ),
-                &theme,
-            ))
-            .child(card::metric(
-                crate::i18n::t(lang, "overview.cpu_demo"),
-                format!("{cpu:.0}%"),
+        let ram_value: SharedString = if total_mem_mb > 0.0 {
+            format!("{mem_used_gb:.1} / {mem_total_gb:.1} GB").into()
+        } else {
+            format!("{mem_mb:.0} MB").into()
+        };
+        let ram_detail: SharedString = if total_mem_mb > 0.0 {
+            format!("{mem_pct:.0}% used").into()
+        } else {
+            crate::i18n::t(lang, "overview.memory_detail")
+                .replacen("{:.0}", &format!("{:.0}", self.resources.peak_memory()), 1)
+                .into()
+        };
+
+        let kpis = vec![
+            kpi_tile(
+                crate::i18n::t(lang, "overview.cpu_demo").into(),
+                format!("{cpu:.0}%").into(),
                 crate::i18n::t(lang, "overview.cpu_detail")
                     .replacen("{:.0}", &format!("{:.0}", self.resources.peak_cpu()), 1)
-                    .replacen("{}", &self.resources.cores().to_string(), 1),
-                &theme,
-            ))
-            .child(card::metric(
-                crate::i18n::t(lang, "overview.memory_demo"),
-                format!("{memory:.0} MB"),
-                crate::i18n::t(lang, "overview.memory_detail").replacen(
-                    "{:.0}",
-                    &format!("{:.0}", self.resources.peak_memory()),
-                    1,
-                ),
-                &theme,
-            ));
+                    .replacen("{}", &self.resources.cores().to_string(), 1)
+                    .into(),
+                if cpu >= 80.0 {
+                    theme.warning
+                } else {
+                    theme.accent
+                },
+            ),
+            kpi_tile(
+                crate::i18n::t(lang, "overview.memory_demo").into(),
+                ram_value,
+                ram_detail,
+                if mem_pct >= 85.0 {
+                    theme.warning
+                } else {
+                    theme.text
+                },
+            ),
+            kpi_tile(
+                crate::i18n::t(lang, "app_mgr.registered_count").into(),
+                self.app_manager.apps.len().to_string().into(),
+                format!("{active_ports}/{} ports active", self.app_manager.ports.len()).into(),
+                theme.text,
+            ),
+            kpi_tile(
+                crate::i18n::t(lang, "dash.reclaimable").into(),
+                reclaim_text.clone().into(),
+                format!("{} targets", self.windows_care.cleanup_preview.len()).into(),
+                theme.success,
+            ),
+        ];
 
-        let batch_card = self.task_panel(&theme, cx);
+        let mod_card = |id: &'static str,
+                            ic: Icon,
+                            title: &'static str,
+                            subtitle: SharedString,
+                            accent: Hsla,
+                            target: Screen| {
+            widgets::card(&theme)
+                .id(id)
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.bg_alt))
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .p(px(14.))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                    this.go_to(target, cx);
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(icon(ic, 16.0, accent))
+                                .child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.text)
+                                        .child(crate::i18n::t(lang, title)),
+                                ),
+                        )
+                        .child(icon(Icon::ChevronRight, 14.0, theme.muted)),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(theme.muted)
+                        .child(subtitle),
+                )
+                .into_any_element()
+        };
 
-        let info_row = div()
+        let license_sub: SharedString = if self.license_center.windows_product.is_empty() {
+            "—".into()
+        } else {
+            format!(
+                "{} · Build {}",
+                self.license_center.windows_product, self.license_center.windows_build
+            )
+            .into()
+        };
+        let yt_sub: SharedString = crate::i18n::t(lang, "dash.ytdlp_active")
+            .replacen("{}", &ytdlp_active.to_string(), 1)
+            .replacen("{}", &ytdlp_snap.history.len().to_string(), 1)
+            .into();
+        let storage_sub: SharedString = format!(
+            "{} · {} {}",
+            widgets::format_bytes(storage_bytes),
+            self.resources.cores(),
+            "cores"
+        )
+        .into();
+
+        let module_cards = vec![
+            mod_card(
+                "dash-mod-app-mgr",
+                Icon::Package,
+                "nav.app_manager",
+                format!(
+                    "{} apps · {active_ports} active ports",
+                    self.app_manager.apps.len()
+                )
+                .into(),
+                theme.accent,
+                Screen::AppManager,
+            ),
+            mod_card(
+                "dash-mod-data-mgr",
+                Icon::HardDrive,
+                "nav.data_manager",
+                format!("{} profiles · SQLite ready", self.data_manager.profiles.len()).into(),
+                theme.success,
+                Screen::DataManager,
+            ),
+            mod_card(
+                "dash-mod-win-care",
+                Icon::Wrench,
+                "nav.windows_care",
+                format!(
+                    "{} · {}",
+                    self.windows_care.hostname, reclaim_text
+                )
+                .into(),
+                theme.warning,
+                Screen::WindowsCare,
+            ),
+            mod_card(
+                "dash-mod-license",
+                Icon::ShieldCheck,
+                "nav.license_center",
+                license_sub,
+                theme.accent,
+                Screen::LicenseCenter,
+            ),
+            mod_card(
+                "dash-mod-youtube",
+                Icon::Download,
+                "nav.ytdlp",
+                yt_sub,
+                theme.danger,
+                Screen::YtDlp,
+            ),
+            mod_card(
+                "dash-mod-resources",
+                Icon::Rocket,
+                "nav.resources",
+                storage_sub,
+                theme.text,
+                Screen::Resources,
+            ),
+        ];
+
+        let samples: Vec<f32> = self
+            .resources
+            .samples()
+            .iter()
+            .map(|s| s.cpu_percent)
+            .collect();
+        let mut chart = widgets::card(&theme)
             .flex()
             .flex_col()
-            .gap(px(12.))
-            .child(card::info_panel(
-                crate::i18n::t(lang, "overview.info_rust_title"),
-                crate::i18n::t(lang, "overview.info_rust_body"),
-                &theme,
-            ))
-            .child(card::info_panel(
-                crate::i18n::t(lang, "overview.info_services_title"),
-                crate::i18n::t(lang, "overview.info_services_body"),
-                &theme,
-            ))
-            .child(card::info_panel(
-                crate::i18n::t(lang, "overview.info_overlays_title"),
-                crate::i18n::t(lang, "overview.info_overlays_body"),
-                &theme,
-            ));
-
-        // Bento layout: a wide task tile next to a stacked info column.
-        let bento = div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .items_start()
-            .gap(px(12.))
-            .child(div().flex_1().min_w(px(420.)).child(batch_card))
+            .gap(px(10.))
+            .p(px(14.))
             .child(
                 div()
-                    .flex_1()
-                    .min_w(px(260.))
                     .flex()
-                    .flex_col()
-                    .gap(px(12.))
-                    .child(info_row),
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.text)
+                            .child(crate::i18n::t(lang, "resources.history_title")),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(theme.muted)
+                            .child(
+                                crate::i18n::t(lang, "resources.cpu_detail")
+                                    .replacen(
+                                        "{:.0}",
+                                        &format!("{:.0}", self.resources.average_cpu()),
+                                        1,
+                                    )
+                                    .replacen(
+                                        "{:.0}",
+                                        &format!("{:.0}", self.resources.peak_cpu()),
+                                        1,
+                                    ),
+                            ),
+                    ),
             );
+        if samples.is_empty() {
+            chart = chart.child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(theme.muted)
+                    .child(crate::i18n::t(lang, "dash.no_samples")),
+            );
+        } else {
+            let mut bars = div().flex().items_end().gap(px(3.)).h(px(64.)).w_full();
+            for val in samples {
+                let h = (val.clamp(2.0, 100.0) / 100.0) * 60.0;
+                bars = bars.child(
+                    div()
+                        .flex_1()
+                        .h(px(h))
+                        .bg(if val >= 80.0 {
+                            theme.warning
+                        } else {
+                            theme.accent
+                        }),
+                );
+            }
+            chart = chart.child(bars);
+        }
 
         div()
             .flex()
             .flex_col()
-            .gap(px(12.))
-            .child(metrics)
-            .child(bento)
+            .gap(px(16.))
+            .child(crate::components::page_header::render(
+                crate::i18n::t(lang, "dash.title"),
+                Some(crate::i18n::t(lang, "dash.subtitle").into()),
+                &theme,
+                None,
+            ))
+            .child(crate::components::bento_grid::render(4, kpis))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.text)
+                    .child(crate::i18n::t(lang, "dash.modules_heading")),
+            )
+            .child(crate::components::bento_grid::render(3, module_cards))
+            .child(chart)
     }
 
+    #[allow(dead_code)]
     fn task_panel(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *theme;
         let lang = self.settings.language;
@@ -5719,30 +7979,25 @@ impl AppView {
         let latest = self.resources.latest();
         let cpu = latest.map(|sample| sample.cpu_percent).unwrap_or(0.0);
         let memory = latest.map(|sample| sample.memory_mb).unwrap_or(0.0);
-        let mut section = div().flex().flex_col().gap(px(16.));
-
-        section = section.child(
-            div()
-                .p(px(12.))
-                .rounded(theme.r(10.))
-                .bg(theme.warning_bg())
-                .border_1()
-                .border_color(theme.warning)
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.warning)
-                        .child(crate::i18n::t(lang, "resources.demo_title")),
+        let total_memory = latest.map(|sample| sample.total_memory_mb).unwrap_or(0.0);
+        let mem_pct = latest.map(|sample| sample.memory_percent).unwrap_or(0.0);
+        let mem_value = if total_memory > 0.0 {
+            format!("{:.1} / {:.1} GB", memory / 1024.0, total_memory / 1024.0)
+        } else {
+            format!("{memory:.0} MB")
+        };
+        let mem_detail = if total_memory > 0.0 {
+            format!("{mem_pct:.0}% used")
+        } else {
+            crate::i18n::t(lang, "resources.memory_detail")
+                .replacen(
+                    "{:.0}",
+                    &format!("{:.0}", self.resources.average_memory()),
+                    1,
                 )
-                .child(caption(
-                    crate::i18n::t(lang, "resources.demo_caption"),
-                    &theme,
-                )),
-        );
+                .replacen("{:.0}", &format!("{:.0}", self.resources.peak_memory()), 1)
+        };
+        let mut section = div().flex().flex_col().gap(px(16.));
 
         section = section.child(
             div()
@@ -5760,14 +8015,8 @@ impl AppView {
                 ))
                 .child(card::metric(
                     crate::i18n::t(lang, "resources.memory_now"),
-                    format!("{memory:.0} MB"),
-                    crate::i18n::t(lang, "resources.memory_detail")
-                        .replacen(
-                            "{:.0}",
-                            &format!("{:.0}", self.resources.average_memory()),
-                            1,
-                        )
-                        .replacen("{:.0}", &format!("{:.0}", self.resources.peak_memory()), 1),
+                    mem_value,
+                    mem_detail,
                     &theme,
                 ))
                 .child(card::metric(
@@ -6017,6 +8266,49 @@ impl AppView {
                         ))
                     })),
             );
+
+        let mut shell_buttons = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .flex_wrap()
+            .child(
+                segment_button(
+                    ("settings-shell", 0usize),
+                    crate::i18n::t(lang, "settings.shell_auto"),
+                    self.settings.preferred_shell.trim().is_empty(),
+                    &theme,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                    this.settings.preferred_shell.clear();
+                    this.persist_settings();
+                    cx.notify();
+                })),
+            );
+        for (idx, sh) in self.detected_shells.iter().enumerate() {
+            let p_str = sh.path_str();
+            let active = self.settings.preferred_shell.eq_ignore_ascii_case(&p_str);
+            shell_buttons = shell_buttons.child(
+                segment_button(
+                    ("settings-shell", idx + 1),
+                    sh.label.clone(),
+                    active,
+                    &theme,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                    this.settings.preferred_shell = p_str.clone();
+                    this.persist_settings();
+                    cx.notify();
+                })),
+            );
+        }
+        let shell_card = widgets::card(&theme)
+            .child(heading(crate::i18n::t(lang, "settings.shell"), &theme))
+            .child(caption(
+                crate::i18n::t(lang, "settings.shell_caption"),
+                &theme,
+            ))
+            .child(shell_buttons);
 
         let language_card = widgets::card(&theme)
             .child(heading(
@@ -6607,6 +8899,7 @@ impl AppView {
             .gap(px(16.))
             .child(theme_card)
             .child(language_card)
+            .child(shell_card)
             .child(channel_card)
             .child(concurrency_card)
             .child(switches_card)
@@ -8718,10 +11011,10 @@ impl AppView {
             }
             SlideoverKind::YtDlpTools => self.ytdlp_tools_slideover_body(theme, cx),
             SlideoverKind::YtDlpHistory => self.ytdlp_history_slideover_body(theme, cx),
-            SlideoverKind::AppManagerConfig => self.app_manager_config_slideover_body(theme),
-            SlideoverKind::DataManagerConfig => self.data_manager_config_slideover_body(theme),
+            SlideoverKind::AppManagerConfig => self.app_manager_config_slideover_body(theme, cx),
+            SlideoverKind::DataManagerConfig => self.data_manager_config_slideover_body(theme, cx),
             SlideoverKind::WindowsCareConfig => self.windows_care_config_slideover_body(theme),
-            SlideoverKind::LicenseCenterConfig => self.license_center_config_slideover_body(theme),
+            SlideoverKind::LicenseCenterConfig => self.license_center_config_slideover_body(theme, cx),
         }
     }
 
@@ -8741,7 +11034,12 @@ impl AppView {
             .into_any_element()
     }
 
-    fn app_manager_config_slideover_body(&self, theme: &Theme) -> AnyElement {
+    fn app_manager_config_slideover_body(
+        &mut self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = *theme;
         let lang = self.settings.language;
         let snap = &self.app_manager;
         let reg = snap
@@ -8754,30 +11052,604 @@ impl AppView {
             .as_ref()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "—".to_string());
+
+        let policy_label = snap
+            .settings
+            .as_ref()
+            .map(|s| crate::modules::app_manager::port_conflict_label(s.ports.conflict_behavior))
+            .unwrap_or("NextFree");
+        let has_settings = snap.settings.is_some();
+
+        let toggle_policy_btn = widgets::icon_button(
+            "app-mgr-toggle-policy",
+            Icon::RefreshCw,
+            crate::i18n::t(lang, "app_mgr.port_conflict_toggle"),
+            &theme,
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+            let mut settings = match this.app_manager.settings.clone() {
+                Some(s) => s,
+                None => match crate::modules::app_manager::default_native_settings() {
+                    Ok(s) => s,
+                    Err(err) => {
+                        this.showcase_toast(ToastKind::Danger, err, cx);
+                        return;
+                    }
+                },
+            };
+            settings.ports.conflict_behavior =
+                crate::modules::app_manager::toggle_port_conflict(settings.ports.conflict_behavior);
+            this.app_manager.settings = Some(settings);
+            cx.notify();
+        }));
+
+        let save_settings_btn = widgets::icon_button(
+            "app-mgr-save-settings",
+            Icon::Save,
+            crate::i18n::t(lang, "app_mgr.save_settings"),
+            &theme,
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+            let settings = match this.app_manager.settings.clone() {
+                Some(s) => s,
+                None => match crate::modules::app_manager::default_native_settings() {
+                    Ok(s) => s,
+                    Err(err) => {
+                        this.showcase_toast(ToastKind::Danger, err, cx);
+                        return;
+                    }
+                },
+            };
+            match crate::modules::app_manager::save_native_settings(&settings) {
+                Ok(path) => {
+                    this.app_manager.settings = Some(settings);
+                    this.app_manager.settings_file = Some(path);
+                    this.showcase_toast(
+                        ToastKind::Success,
+                        crate::i18n::t(this.settings.language, "app_mgr.settings_saved"),
+                        cx,
+                    );
+                }
+                Err(err) => {
+                    this.showcase_toast(ToastKind::Danger, err, cx);
+                }
+            }
+            cx.notify();
+        }));
+
+        let mut policy_card = widgets::card(&theme)
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .p(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(theme.muted)
+                            .child(crate::i18n::t(lang, "app_mgr.port_conflict")),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.accent)
+                            .child(policy_label),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(toggle_policy_btn)
+                    .child(save_settings_btn),
+            );
+        if !has_settings {
+            policy_card = policy_card.child(
+                div()
+                    .text_size(px(10.))
+                    .text_color(theme.muted)
+                    .child(crate::i18n::t(lang, "app_mgr.no_settings")),
+            );
+        }
+
+        let ws_root_text = if self.app_mgr_ws.workspace_root.is_empty() {
+            "—".to_string()
+        } else {
+            self.app_mgr_ws.workspace_root.clone()
+        };
+        let prod_root_text = if self.app_mgr_ws.default_prod_root.is_empty() {
+            "—".to_string()
+        } else {
+            self.app_mgr_ws.default_prod_root.clone()
+        };
+
+        let pick_ws_btn = widgets::icon_button(
+            "app-mgr-pick-ws-root",
+            Icon::FolderOpen,
+            crate::i18n::t(lang, "app_mgr.pick_folder"),
+            &theme,
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+            let receiver = cx.prompt_for_paths(PathPromptOptions {
+                files: false,
+                directories: true,
+                multiple: false,
+                prompt: Some(crate::i18n::t(this.settings.language, "app_mgr.ws_root").into()),
+            });
+            cx.spawn(async move |this, cx| {
+                let Ok(Ok(Some(paths))) = receiver.await else {
+                    return;
+                };
+                let Some(dir) = paths.into_iter().next() else {
+                    return;
+                };
+                let dir_clone = dir.clone();
+                let projects = cx
+                    .background_executor()
+                    .spawn(async move {
+                        crate::modules::app_manager::discover_workspace(&dir_clone)
+                            .unwrap_or_default()
+                    })
+                    .await;
+                let _ = this.update(cx, |view, cx| {
+                    view.app_mgr_ws.workspace_root = dir.display().to_string();
+                    if let Some(p) = &view.paths {
+                        let _ = view.app_mgr_ws.save(&p.data);
+                    }
+                    view.app_mgr_projects = projects;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }));
+
+        let pick_prod_btn = widgets::icon_button(
+            "app-mgr-pick-prod-root",
+            Icon::FolderOpen,
+            crate::i18n::t(lang, "app_mgr.pick_folder"),
+            &theme,
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+            let receiver = cx.prompt_for_paths(PathPromptOptions {
+                files: false,
+                directories: true,
+                multiple: false,
+                prompt: Some(crate::i18n::t(this.settings.language, "app_mgr.prod_root").into()),
+            });
+            cx.spawn(async move |this, cx| {
+                let Ok(Ok(Some(paths))) = receiver.await else {
+                    return;
+                };
+                let Some(dir) = paths.into_iter().next() else {
+                    return;
+                };
+                let _ = this.update(cx, |view, cx| {
+                    view.app_mgr_ws.default_prod_root = dir.display().to_string();
+                    if let Some(p) = &view.paths {
+                        let _ = view.app_mgr_ws.save(&p.data);
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }));
+
+        let roots_card = widgets::card(&theme)
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .p(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .min_w(px(0.))
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(theme.muted)
+                                    .child(crate::i18n::t(lang, "app_mgr.ws_root")),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(theme.text)
+                                    .child(ws_root_text),
+                            ),
+                    )
+                    .child(pick_ws_btn),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .min_w(px(0.))
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(theme.muted)
+                                    .child(crate::i18n::t(lang, "app_mgr.prod_root")),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(theme.text)
+                                    .child(prod_root_text),
+                            ),
+                    )
+                    .child(pick_prod_btn),
+            );
+
+        let hide_label = crate::i18n::t(lang, "app_mgr.hide_cmd");
+        let hide_toggle = widgets::checkbox(
+            "app-mgr-hide-cmd",
+            self.app_mgr_ws.hide_cmd,
+            false,
+            hide_label,
+            &theme,
+        )
+        .label(hide_label)
+        .on_click(cx.listener(|this, checked: &bool, _window, cx| {
+            this.app_mgr_ws.hide_cmd = *checked;
+            if let Some(p) = &this.paths {
+                let _ = this.app_mgr_ws.save(&p.data);
+            }
+            cx.notify();
+        }));
+
+        let mut offset_pills = div().flex().items_center().gap(px(6.));
+        for off in [100u16, 1000u16, 2000u16] {
+            let active = self.app_mgr_ws.prod_port_offset == off;
+            offset_pills = offset_pills.child(
+                div()
+                    .id(format!("am-port-off-{off}"))
+                    .cursor_pointer()
+                    .px(px(10.))
+                    .py(px(5.))
+                    .rounded(theme.r(6.))
+                    .bg(if active { theme.accent } else { theme.bg_alt })
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if active { theme.text } else { theme.muted })
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                        this.app_mgr_ws.prod_port_offset = off;
+                        if let Some(p) = &this.paths {
+                            let _ = this.app_mgr_ws.save(&p.data);
+                        }
+                        cx.notify();
+                    }))
+                    .child(format!("+{off} ({})", 3000u16 + off)),
+            );
+        }
+
+        let exec_card = widgets::card(&theme)
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .p(px(12.))
+            .child(hide_toggle)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(theme.muted)
+                            .child(crate::i18n::t(lang, "app_mgr.prod_port_offset")),
+                    )
+                    .child(offset_pills),
+            );
+
         div()
             .w_full()
             .flex()
             .flex_col()
             .gap(px(10.))
+            .child(roots_card)
+            .child(exec_card)
+            .child(policy_card)
             .child(Self::info_kv_card(
                 crate::i18n::t(lang, "app_mgr.registry_path").into(),
                 reg.into(),
-                theme,
+                &theme,
             ))
             .child(Self::info_kv_card(
                 crate::i18n::t(lang, "app_mgr.settings_path").into(),
                 set.into(),
-                theme,
+                &theme,
             ))
             .child(Self::info_kv_card(
                 crate::i18n::t(lang, "info.schema").into(),
                 format!("v{}", snap.schema_version).into(),
-                theme,
+                &theme,
             ))
             .into_any_element()
     }
 
-    fn data_manager_config_slideover_body(&self, theme: &Theme) -> AnyElement {
+    fn dm_add_connection_modal(
+        &mut self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = *theme;
+        let lang = self.settings.language;
+
+        let mut provider_pills = div().flex().flex_wrap().items_center().gap(px(6.));
+        for p_opt in crate::modules::data_manager::EXTERNAL_PROVIDERS {
+            let active = self.dm_new_provider == p_opt;
+            provider_pills = provider_pills.child(
+                div()
+                    .id(format!("dm-prov-pill-{}", p_opt.as_str()))
+                    .cursor_pointer()
+                    .px(px(10.))
+                    .py(px(5.))
+                    .rounded(theme.r(6.))
+                    .bg(if active { theme.accent } else { theme.bg_alt })
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if active { theme.text } else { theme.muted })
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        let (def_name, def_endpoint) = p_opt.default_local_fields();
+                        this.dm_new_provider = p_opt;
+                        this.dm_name_input
+                            .update(cx, |i, cx| i.set_content(def_name, window, cx));
+                        this.dm_endpoint_input
+                            .update(cx, |i, cx| i.set_content(def_endpoint, window, cx));
+                        cx.notify();
+                    }))
+                    .child(p_opt.display_name()),
+            );
+        }
+
+        let is_mongo = self.dm_new_provider == crate::modules::data_manager::ProviderId::Mongodb;
+        let mut env_pills = div().flex().flex_wrap().items_center().gap(px(6.));
+        for env_opt in crate::modules::data_manager::ALL_ENVIRONMENTS {
+            let active = self.dm_new_env == env_opt;
+            env_pills = env_pills.child(
+                div()
+                    .id(format!("dm-env-pill-{}", env_opt.label()))
+                    .cursor_pointer()
+                    .px(px(10.))
+                    .py(px(5.))
+                    .rounded(theme.r(6.))
+                    .bg(if active { theme.accent } else { theme.bg_alt })
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if active { theme.text } else { theme.muted })
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                        this.dm_new_env = env_opt;
+                        cx.notify();
+                    }))
+                    .child(env_opt.label()),
+            );
+        }
+
+        let cancel_btn = widgets::secondary_button(
+            "dm-modal-cancel",
+            crate::i18n::t(lang, "data_mgr.add_modal_close"),
+            &theme,
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+            this.dm_add_modal_open = false;
+            cx.notify();
+        }));
+
+        let save_btn = widgets::icon_button(
+            "dm-modal-save",
+            Icon::Save,
+            crate::i18n::t(lang, "data_mgr.add_btn"),
+            &theme,
+        )
+        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
+            if this.dm_new_provider == crate::modules::data_manager::ProviderId::Mongodb {
+                let pname = this.dm_mongo_name_input.read(cx).content().trim().to_string();
+                let l_uri = this.dm_mongo_local_uri_input.read(cx).content().trim().to_string();
+                let l_db = this.dm_mongo_local_db_input.read(cx).content().trim().to_string();
+                let a_uri = this.dm_mongo_atlas_uri_input.read(cx).content().trim().to_string();
+                let a_db = this.dm_mongo_atlas_db_input.read(cx).content().trim().to_string();
+                if pname.is_empty() || (l_uri.is_empty() && a_uri.is_empty()) {
+                    this.showcase_toast(
+                        ToastKind::Danger,
+                        "Enter project name and at least one MongoDB URI.",
+                        cx,
+                    );
+                    cx.notify();
+                    return;
+                }
+                let final_l_db = if l_db.is_empty() { pname.clone() } else { l_db };
+                let final_a_db = if a_db.is_empty() { final_l_db.clone() } else { a_db };
+                this.dm_mongo_projects.push(crate::modules::data_manager::MongoProjectPair {
+                    id: format!("mongo-{stamp}"),
+                    project_name: pname,
+                    local_uri: l_uri,
+                    local_db: final_l_db,
+                    atlas_uri: a_uri,
+                    atlas_db: final_a_db,
+                });
+                if let Some(paths) = &this.paths {
+                    let _ = crate::modules::data_manager::save_mongo_projects(
+                        &paths.data,
+                        &this.dm_mongo_projects,
+                    );
+                }
+                this.dm_mongo_name_input.update(cx, |i, cx| i.clear(window, cx));
+                this.dm_mongo_local_db_input.update(cx, |i, cx| i.clear(window, cx));
+                this.dm_mongo_atlas_uri_input.update(cx, |i, cx| i.clear(window, cx));
+                this.dm_mongo_atlas_db_input.update(cx, |i, cx| i.clear(window, cx));
+                this.dm_add_modal_open = false;
+                this.showcase_toast(
+                    ToastKind::Success,
+                    crate::i18n::t(this.settings.language, "data_mgr.mongo_saved"),
+                    cx,
+                );
+                cx.notify();
+                return;
+            }
+            let name = this.dm_name_input.read(cx).content().to_string();
+            let endpoint = this.dm_endpoint_input.read(cx).content().to_string();
+            let secret = this.dm_secret_input.read(cx).content().to_string();
+            let profile = crate::modules::data_manager::ConnectionProfile {
+                id: format!("{}-{stamp}", this.dm_new_provider.as_str()),
+                name,
+                provider_id: this.dm_new_provider,
+                environment: this.dm_new_env,
+                endpoint_hint: endpoint,
+                secret_ref: (!secret.trim().is_empty()).then_some(secret),
+            };
+            match crate::modules::data_manager::add_profile(
+                &mut this.data_manager.profiles,
+                profile,
+            ) {
+                Ok(()) => {
+                    if let Some(paths) = &this.paths {
+                        if let Err(err) = crate::modules::data_manager::save_profiles(
+                            &paths.data,
+                            &this.data_manager.profiles,
+                        ) {
+                            this.showcase_toast(ToastKind::Danger, err, cx);
+                            cx.notify();
+                            return;
+                        }
+                    }
+                    this.dm_name_input.update(cx, |i, cx| i.clear(window, cx));
+                    this.dm_endpoint_input.update(cx, |i, cx| i.clear(window, cx));
+                    this.dm_secret_input.update(cx, |i, cx| i.clear(window, cx));
+                    this.dm_add_modal_open = false;
+                    this.showcase_toast(
+                        ToastKind::Success,
+                        crate::i18n::t(this.settings.language, "data_mgr.added"),
+                        cx,
+                    );
+                }
+                Err(err) => {
+                    this.showcase_toast(ToastKind::Danger, err, cx);
+                }
+            }
+            cx.notify();
+        }));
+
+        let card = div()
+            .id("dm-add-connection-modal")
+            .w(px(460.))
+            .max_w_full()
+            .bg(theme.surface)
+            .border_1()
+            .border_color(theme.border_strong)
+            .rounded(theme.r(12.))
+            .p(px(18.))
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(15.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.text)
+                            .child(format!(
+                                "{} · {}",
+                                crate::i18n::t(lang, "data_mgr.add_heading"),
+                                self.dm_new_provider.display_name()
+                            )),
+                    )
+                    .child(
+                        widgets::icon_button("dm-modal-x", Icon::X, "Close", &theme).on_click(
+                            cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                this.dm_add_modal_open = false;
+                                cx.notify();
+                            }),
+                        ),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(theme.muted)
+                    .child(crate::i18n::t(lang, "data_mgr.add_note")),
+            )
+            .child(provider_pills)
+            .when(!is_mongo, |d| {
+                d.child(env_pills)
+                    .child(self.dm_name_input.clone())
+                    .child(self.dm_endpoint_input.clone())
+                    .child(self.dm_secret_input.clone())
+            })
+            .when(is_mongo, |d| {
+                d.child(self.dm_mongo_name_input.clone())
+                    .child(self.dm_mongo_local_uri_input.clone())
+                    .child(self.dm_mongo_local_db_input.clone())
+                    .child(self.dm_mongo_atlas_uri_input.clone())
+                    .child(self.dm_mongo_atlas_db_input.clone())
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(8.))
+                    .child(cancel_btn)
+                    .child(save_btn),
+            );
+
+        deferred(
+            div()
+                .id("dm-add-modal-backdrop")
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(gpui::hsla(0., 0., 0., 0.55))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseDownEvent, _window, cx| {
+                        this.dm_add_modal_open = false;
+                        cx.notify();
+                    }),
+                )
+                .child(card),
+        )
+        .with_priority(900)
+        .into_any_element()
+    }
+
+    fn data_manager_config_slideover_body(
+        &mut self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = *theme;
         let lang = self.settings.language;
         let snap = &self.data_manager;
         let dir = snap
@@ -8790,25 +11662,215 @@ impl AppView {
             .as_ref()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "—".to_string());
+
+        let enable_label = crate::i18n::t(lang, "data_mgr.backup_enable");
+        let enable_toggle = widgets::checkbox(
+            "dm-backup-enable",
+            self.dm_backup.enabled,
+            false,
+            enable_label,
+            &theme,
+        )
+        .label(enable_label)
+        .on_click(cx.listener(|this, checked: &bool, _window, cx| {
+            this.dm_backup.enabled = *checked;
+            cx.notify();
+        }));
+
+        let mut interval_pills = div().flex().items_center().gap(px(6.));
+        for opt in ["daily", "weekly", "manual"] {
+            let active = self.dm_backup.interval == opt;
+            let opt_str = opt.to_string();
+            interval_pills = interval_pills.child(
+                div()
+                    .id(format!("dm-backup-int-{opt}"))
+                    .cursor_pointer()
+                    .px(px(10.))
+                    .py(px(5.))
+                    .rounded(theme.r(6.))
+                    .bg(if active { theme.accent } else { theme.bg_alt })
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if active { theme.text } else { theme.muted })
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                        this.dm_backup.interval = opt_str.clone();
+                        cx.notify();
+                    }))
+                    .child(opt),
+            );
+        }
+
+        let pick_folder_btn = widgets::icon_button(
+            "dm-backup-folder",
+            Icon::FolderOpen,
+            crate::i18n::t(lang, "data_mgr.backup_folder"),
+            &theme,
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+            let receiver = cx.prompt_for_paths(PathPromptOptions {
+                files: false,
+                directories: true,
+                multiple: false,
+                prompt: Some(
+                    crate::i18n::t(this.settings.language, "data_mgr.backup_folder").into(),
+                ),
+            });
+            cx.spawn(async move |this, cx| {
+                let Ok(Ok(Some(paths))) = receiver.await else {
+                    return;
+                };
+                let Some(dir) = paths.into_iter().next() else {
+                    return;
+                };
+                let _ = this.update(cx, |view, cx| {
+                    view.dm_backup.target_dir = dir.display().to_string();
+                    cx.notify();
+                });
+            })
+            .detach();
+        }));
+
+        let save_sched_btn = widgets::icon_button(
+            "dm-backup-save",
+            Icon::Save,
+            crate::i18n::t(lang, "data_mgr.backup_save"),
+            &theme,
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+            if let Some(paths) = &this.paths {
+                if let Err(err) = this.dm_backup.save(&paths.data) {
+                    this.showcase_toast(ToastKind::Danger, err, cx);
+                    cx.notify();
+                    return;
+                }
+            }
+            this.showcase_toast(
+                ToastKind::Success,
+                crate::i18n::t(this.settings.language, "data_mgr.backup_saved"),
+                cx,
+            );
+            cx.notify();
+        }));
+
+        let folder_text = if self.dm_backup.target_dir.is_empty() {
+            "—".to_string()
+        } else {
+            self.dm_backup.target_dir.clone()
+        };
+
+        let backup_card = widgets::card(&theme)
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .p(px(12.))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.text)
+                    .child(crate::i18n::t(lang, "data_mgr.backup_heading")),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(theme.muted)
+                    .child(crate::i18n::t(lang, "data_mgr.backup_note")),
+            )
+            .child(enable_toggle)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(theme.muted)
+                            .child(crate::i18n::t(lang, "data_mgr.backup_interval")),
+                    )
+                    .child(interval_pills),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(theme.muted)
+                    .child(folder_text),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(pick_folder_btn)
+                    .child(save_sched_btn),
+            );
+
+        let dump_text = self
+            .dm_mongo_tools
+            .mongodump
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "Missing".to_string());
+        let restore_text = self
+            .dm_mongo_tools
+            .mongorestore
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "Missing".to_string());
+        let mongo_tools_card = widgets::card(&theme)
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .p(px(12.))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.text)
+                    .child(crate::i18n::t(lang, "data_mgr.mongo_tools_heading")),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(if self.dm_mongo_tools.mongodump.is_some() {
+                        theme.success
+                    } else {
+                        theme.warning
+                    })
+                    .child(format!("mongodump: {dump_text}")),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(if self.dm_mongo_tools.mongorestore.is_some() {
+                        theme.success
+                    } else {
+                        theme.warning
+                    })
+                    .child(format!("mongorestore: {restore_text}")),
+            );
+
         div()
             .w_full()
             .flex()
             .flex_col()
             .gap(px(10.))
+            .child(mongo_tools_card)
+            .child(backup_card)
+            .child(Self::info_kv_card(
+                crate::i18n::t(lang, "data_mgr.sqlite_single").into(),
+                db.into(),
+                &theme,
+            ))
             .child(Self::info_kv_card(
                 crate::i18n::t(lang, "data_mgr.data_dir").into(),
                 dir.into(),
-                theme,
-            ))
-            .child(Self::info_kv_card(
-                crate::i18n::t(lang, "data_mgr.db_status").into(),
-                db.into(),
-                theme,
+                &theme,
             ))
             .child(Self::info_kv_card(
                 crate::i18n::t(lang, "info.security").into(),
                 crate::i18n::t(lang, "data_mgr.secrets_note").into(),
-                theme,
+                &theme,
             ))
             .into_any_element()
     }
@@ -8839,9 +11901,229 @@ impl AppView {
             .into_any_element()
     }
 
-    fn license_center_config_slideover_body(&self, theme: &Theme) -> AnyElement {
+    fn license_center_config_slideover_body(
+        &mut self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = *theme;
         let lang = self.settings.language;
         let snap = &self.license_center;
+        let sync_busy = self.license_sync_busy;
+        let sync_status = self
+            .license_sync_status
+            .clone()
+            .or_else(|| self.license_config.last_sync_status.clone());
+        let last_sync_at = self.license_config.last_sync_at.clone();
+        let current_url = self.license_webhook_input.read(cx).content().to_string();
+        let insecure_http =
+            crate::modules::license_center::is_insecure_http_url(&current_url);
+
+        let clear_btn = widgets::icon_button(
+            "license-webhook-clear",
+            Icon::Trash2,
+            crate::i18n::t(lang, "license.sync.clear"),
+            &theme,
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+            this.license_webhook_input.update(cx, |input, cx| {
+                input.clear(window, cx);
+            });
+            this.license_config.webhook_url.clear();
+            if let Some(paths) = &this.paths {
+                let _ = this.license_config.save(&paths.data);
+            }
+            this.license_sync_status = None;
+            this.showcase_toast(
+                ToastKind::Info,
+                crate::i18n::t(this.settings.language, "license.sync.cleared"),
+                cx,
+            );
+            cx.notify();
+        }));
+
+        let save_btn = widgets::icon_button(
+            "license-webhook-save",
+            Icon::Save,
+            crate::i18n::t(lang, "license.sync.save"),
+            &theme,
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+            let raw = this.license_webhook_input.read(cx).content().to_string();
+            match crate::modules::license_center::validate_webhook_url(&raw) {
+                Ok(cleaned) => {
+                    this.license_config.webhook_url = cleaned;
+                    if let Some(paths) = &this.paths {
+                        if let Err(err) = this.license_config.save(&paths.data) {
+                            this.license_sync_status = Some(err.clone());
+                            this.showcase_toast(ToastKind::Danger, err, cx);
+                            cx.notify();
+                            return;
+                        }
+                    }
+                    this.license_sync_status = None;
+                    this.showcase_toast(
+                        ToastKind::Success,
+                        crate::i18n::t(this.settings.language, "license.sync.saved"),
+                        cx,
+                    );
+                }
+                Err(err) => {
+                    this.license_sync_status = Some(err.clone());
+                    this.showcase_toast(ToastKind::Danger, err, cx);
+                }
+            }
+            cx.notify();
+        }));
+
+        let sync_label = if sync_busy {
+            crate::i18n::t(lang, "license.sync.busy")
+        } else {
+            crate::i18n::t(lang, "license.sync.btn")
+        };
+        let sync_btn = widgets::icon_button(
+            "license-webhook-sync",
+            Icon::RefreshCw,
+            sync_label,
+            &theme,
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+            if this.license_sync_busy {
+                return;
+            }
+            let raw = this.license_webhook_input.read(cx).content().to_string();
+            let url = match crate::modules::license_center::validate_webhook_url(&raw) {
+                Ok(u) if !u.is_empty() => u,
+                Ok(_) => {
+                    let msg =
+                        crate::i18n::t(this.settings.language, "license.sync.empty_error")
+                            .to_string();
+                    this.license_sync_status = Some(msg.clone());
+                    this.showcase_toast(ToastKind::Danger, msg, cx);
+                    cx.notify();
+                    return;
+                }
+                Err(err) => {
+                    this.license_sync_status = Some(err.clone());
+                    this.showcase_toast(ToastKind::Danger, err, cx);
+                    cx.notify();
+                    return;
+                }
+            };
+            this.license_config.webhook_url = url.clone();
+            if let Some(paths) = &this.paths {
+                let _ = this.license_config.save(&paths.data);
+            }
+            let snap = this.license_center.clone();
+            let host = this.windows_care.hostname.clone();
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
+            let payload = crate::modules::license_center::build_masked_inventory_payload(
+                &snap,
+                &host,
+                &format!("req-{stamp}"),
+                &format!("scan-{stamp}"),
+            );
+            this.license_sync_busy = true;
+            this.license_sync_status = None;
+            cx.notify();
+
+            cx.spawn(async move |this, cx| {
+                let result = cx
+                    .background_executor()
+                    .spawn(async move {
+                        crate::modules::license_center::sync_masked_inventory(&url, &payload)
+                    })
+                    .await;
+                let _ = this.update(cx, |view, cx| {
+                    view.license_sync_busy = false;
+                    let ts = crate::modules::license_center::utc_now_iso8601();
+                    match result {
+                        Ok(msg) => {
+                            view.license_config.last_sync_at = Some(ts);
+                            view.license_config.last_sync_status = Some(msg.clone());
+                            if let Some(paths) = &view.paths {
+                                let _ = view.license_config.save(&paths.data);
+                            }
+                            view.license_sync_status = Some(msg);
+                            view.showcase_toast(
+                                ToastKind::Success,
+                                crate::i18n::t(view.settings.language, "license.sync.ok"),
+                                cx,
+                            );
+                        }
+                        Err(err) => {
+                            view.license_config.last_sync_at = Some(ts);
+                            view.license_config.last_sync_status = Some(err.clone());
+                            if let Some(paths) = &view.paths {
+                                let _ = view.license_config.save(&paths.data);
+                            }
+                            view.license_sync_status = Some(err.clone());
+                            view.showcase_toast(ToastKind::Danger, err, cx);
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }));
+
+        let mut sync_card = widgets::card(&theme)
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .p(px(12.))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.text)
+                    .child(crate::i18n::t(lang, "license.sync.heading")),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(theme.muted)
+                    .child(crate::i18n::t(lang, "license.sync.note")),
+            )
+            .child(self.license_webhook_input.clone())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_wrap()
+                    .gap(px(8.))
+                    .child(save_btn)
+                    .child(sync_btn)
+                    .child(clear_btn),
+            );
+        if insecure_http {
+            sync_card = sync_card.child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(theme.warning)
+                    .child(crate::i18n::t(lang, "license.sync.http_warning")),
+            );
+        }
+        if let Some(at) = last_sync_at {
+            sync_card = sync_card.child(
+                div()
+                    .text_size(px(10.))
+                    .text_color(theme.muted)
+                    .child(crate::i18n::t(lang, "license.sync.last_sync").replace("{}", &at)),
+            );
+        }
+        if let Some(status) = sync_status {
+            sync_card = sync_card.child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(theme.muted)
+                    .child(status),
+            );
+        }
+
         div()
             .w_full()
             .flex()
@@ -8850,13 +12132,14 @@ impl AppView {
             .child(Self::info_kv_card(
                 crate::i18n::t(lang, "info.source").into(),
                 snap.activation_source.into(),
-                theme,
+                &theme,
             ))
             .child(Self::info_kv_card(
                 crate::i18n::t(lang, "info.policy").into(),
                 crate::i18n::t(lang, "info.policy_body").into(),
-                theme,
+                &theme,
             ))
+            .child(sync_card)
             .into_any_element()
     }
 

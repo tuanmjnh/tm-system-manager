@@ -1,0 +1,38 @@
+{
+  "name": "TM-WinCare",
+  "displayName": "TM Windows Support Toolkit",
+  "version": "1.4.0",
+  "releaseDate": "2026-12-11",
+  "defaultLocale": "en-US",
+  "supportedOS": ["10", "11"],
+  "minimumBuild": 19041,
+  "safeByDefault": true,
+  "dryRunDefault": false,
+  "requireAdminForMutations": true,
+  "paths": {
+    "logs": "Logs",
+    "backups": "Backups",
+    "data": "data"
+  },
+  "logging": {
+    "enabled": true,
+    "format": ["log", "jsonl"],
+    "retentionDays": 30,
+    "sanitizeSecrets": true
+  },
+  "features": {
+    "dashboard": true,
+    "postInstall": true,
+    "optimization": true,
+    "maintenance": true,
+    "windowsUpdate": true,
+    "repair": true,
+    "network": true,
+    "printer": true,
+    "aiDevCleanup": true,
+    "privacy": true,
+    "accounts": true,
+    "quickCommands": true,
+    "backupRestore": true
+  }
+}

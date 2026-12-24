@@ -198,6 +198,8 @@ pub struct Settings {
     pub manifest_url: String,
     pub trusted_public_key: String,
     pub ask_before_install: bool,
+    /// Preferred PowerShell / shell executable path (empty = auto, preferring `pwsh` 7+).
+    pub preferred_shell: String,
 }
 
 impl Default for Settings {
@@ -224,6 +226,7 @@ impl Default for Settings {
                 .trim()
                 .to_string(),
             ask_before_install: true,
+            preferred_shell: String::new(),
         }
     }
 }

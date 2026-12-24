@@ -1,0 +1,96 @@
+[
+  {
+    "id": "AIDEV_PIP_CACHE",
+    "name": "Python Pip Cache",
+    "category": "Package Cache",
+    "cliCommand": "pip cache purge",
+    "detectCommand": "pip --version",
+    "infoCommand": "pip cache info",
+    "defaultPath": "%LOCALAPPDATA%\\pip\\cache",
+    "description": "Cached Python package wheel and tarball archives",
+    "safeToDelete": true,
+    "preserve": "Virtual environments (.venv), python source projects"
+  },
+  {
+    "id": "AIDEV_UV_CACHE",
+    "name": "Python uv Cache",
+    "category": "Package Cache",
+    "cliCommand": "uv cache clean",
+    "detectCommand": "uv --version",
+    "infoCommand": "uv cache dir",
+    "defaultPath": "%LOCALAPPDATA%\\uv\\cache",
+    "description": "High-performance cache directory for Python uv package manager",
+    "safeToDelete": true,
+    "preserve": "Python installed versions, local virtual environments"
+  },
+  {
+    "id": "AIDEV_NPM_CACHE",
+    "name": "Node.js npm Cache",
+    "category": "Package Cache",
+    "cliCommand": "npm cache clean --force",
+    "detectCommand": "npm --version",
+    "infoCommand": "npm cache verify",
+    "defaultPath": "%APPDATA%\\npm-cache",
+    "description": "Compressed tarball packages downloaded from npm registry",
+    "safeToDelete": true,
+    "preserve": "Project node_modules, npm credentials, package.json"
+  },
+  {
+    "id": "AIDEV_PNPM_STORE",
+    "name": "Node.js pnpm Store Prune",
+    "category": "Package Cache",
+    "cliCommand": "pnpm store prune",
+    "detectCommand": "pnpm --version",
+    "infoCommand": "pnpm store path",
+    "defaultPath": "%LOCALAPPDATA%\\pnpm\\store",
+    "description": "Prune unreferenced package files in pnpm content-addressable store",
+    "safeToDelete": true,
+    "preserve": "Packages hard-linked to active workspace projects"
+  },
+  {
+    "id": "AIDEV_HF_CACHE",
+    "name": "Hugging Face Hub Cache",
+    "category": "AI Cache",
+    "detectCommand": "hf version",
+    "defaultPath": "%USERPROFILE%\\.cache\\huggingface\\hub",
+    "envVar": "HF_HOME",
+    "description": "Cached AI model snapshots and datasets from Hugging Face Hub",
+    "safeToDelete": false,
+    "requiresReview": true,
+    "preserve": "Model snapshots required for offline inference"
+  },
+  {
+    "id": "AIDEV_OLLAMA",
+    "name": "Ollama Models & Logs",
+    "category": "AI Models",
+    "detectCommand": "ollama --version",
+    "listCommand": "ollama list",
+    "defaultPath": "%USERPROFILE%\\.ollama\\models",
+    "envVar": "OLLAMA_MODELS",
+    "description": "Local LLM models (Llama, DeepSeek, Qwen) stored by Ollama",
+    "safeToDelete": false,
+    "requiresReview": true,
+    "preserve": "NEVER deleted automatically. Only inspect usage and use explicit ollama rm"
+  },
+  {
+    "id": "AIDEV_DOCKER_BUILDER",
+    "name": "Docker Builder Cache",
+    "category": "Container",
+    "detectCommand": "docker --version",
+    "cliCommand": "docker builder prune -f",
+    "infoCommand": "docker system df",
+    "description": "BuildKit layer cache generated during container builds",
+    "safeToDelete": true,
+    "preserve": "Active images, running containers, named Docker volumes"
+  },
+  {
+    "id": "AIDEV_VSCODE_LOGS",
+    "name": "VS Code & Cursor Disposable Cache / Logs",
+    "category": "IDE",
+    "defaultPath": "%APPDATA%\\Code\\logs",
+    "cursorPath": "%APPDATA%\\Cursor\\logs",
+    "description": "Expired session logs and temporary crash dumps for VS Code and Cursor",
+    "safeToDelete": true,
+    "preserve": "Extensions, User Settings, Snippets, Keybindings, Conversation history"
+  }
+]
