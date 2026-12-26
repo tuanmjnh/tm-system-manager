@@ -2,10 +2,10 @@ use std::ops::Range;
 
 use gpui::{
     actions, div, fill, point, prelude::*, px, relative, rgba, size, App, Bounds, ClipboardItem,
-    Context, CursorStyle, Element, ElementId, ElementInputHandler, Entity, EntityInputHandler,
-    FocusHandle, Focusable, GlobalElementId, InspectorElementId, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, Render, ShapedLine,
-    SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window,
+    ContentMask, Context, CursorStyle, Element, ElementId, ElementInputHandler, Entity,
+    EntityInputHandler, FocusHandle, Focusable, GlobalElementId, InspectorElementId, LayoutId,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, Render,
+    ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -39,6 +39,7 @@ pub struct TextInput {
     marked_range: Option<Range<usize>>,
     last_layout: Option<ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
+    scroll_offset: Pixels,
     is_selecting: bool,
     masked: bool,
     theme: Theme,
@@ -55,6 +56,7 @@ impl TextInput {
             marked_range: None,
             last_layout: None,
             last_bounds: None,
+            scroll_offset: px(0.),
             is_selecting: false,
             masked: false,
             theme,
@@ -267,7 +269,7 @@ impl TextInput {
         if position.y > bounds.bottom() {
             return self.content.len();
         }
-        line.closest_index_for_x(position.x - bounds.left())
+        line.closest_index_for_x(position.x - bounds.left() + self.scroll_offset)
     }
 
     fn select_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
@@ -531,6 +533,7 @@ struct PrepaintState {
     line: Option<ShapedLine>,
     cursor: Option<PaintQuad>,
     selection: Option<PaintQuad>,
+    scroll_offset: Pixels,
 }
 
 impl Element for TextElement {
@@ -623,12 +626,23 @@ impl Element for TextElement {
             .shape_line(display_text, font_size, &runs, None);
 
         let cursor_pos = line.x_for_index(cursor);
+        let available_width = (bounds.size.width - px(2.)).max(px(0.));
+        let mut scroll_offset = self.input.read(cx).scroll_offset;
+        if cursor_pos - scroll_offset > available_width {
+            scroll_offset = cursor_pos - available_width;
+        }
+        if cursor_pos < scroll_offset {
+            scroll_offset = cursor_pos;
+        }
+        let max_scroll = (line.width - available_width).max(px(0.));
+        scroll_offset = scroll_offset.clamp(px(0.), max_scroll);
+
         let (selection, cursor) = if selected_range.is_empty() {
             (
                 None,
                 Some(fill(
                     Bounds::new(
-                        point(bounds.left() + cursor_pos, bounds.top()),
+                        point(bounds.left() + cursor_pos - scroll_offset, bounds.top()),
                         size(px(2.), bounds.bottom() - bounds.top()),
                     ),
                     theme.accent,
@@ -639,11 +653,11 @@ impl Element for TextElement {
                 Some(fill(
                     Bounds::from_corners(
                         point(
-                            bounds.left() + line.x_for_index(selected_range.start),
+                            bounds.left() + line.x_for_index(selected_range.start) - scroll_offset,
                             bounds.top(),
                         ),
                         point(
-                            bounds.left() + line.x_for_index(selected_range.end),
+                            bounds.left() + line.x_for_index(selected_range.end) - scroll_offset,
                             bounds.bottom(),
                         ),
                     ),
@@ -656,6 +670,7 @@ impl Element for TextElement {
             line: Some(line),
             cursor,
             selection,
+            scroll_offset,
         }
     }
 
@@ -675,29 +690,35 @@ impl Element for TextElement {
             ElementInputHandler::new(bounds, self.input.clone()),
             cx,
         );
-        if let Some(selection) = prepaint.selection.take() {
-            window.paint_quad(selection)
-        }
+        let scroll_offset = prepaint.scroll_offset;
         let line = prepaint.line.take().unwrap();
-        line.paint(
-            bounds.origin,
-            window.line_height(),
-            gpui::TextAlign::Left,
-            None,
-            window,
-            cx,
-        )
-        .unwrap();
-
-        if focus_handle.is_focused(window) {
-            if let Some(cursor) = prepaint.cursor.take() {
-                window.paint_quad(cursor);
+        let selection = prepaint.selection.take();
+        let cursor = prepaint.cursor.take();
+        let is_focused = focus_handle.is_focused(window);
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            if let Some(sel) = selection {
+                window.paint_quad(sel);
             }
-        }
+            line.paint(
+                point(bounds.origin.x - scroll_offset, bounds.origin.y),
+                window.line_height(),
+                gpui::TextAlign::Left,
+                None,
+                window,
+                cx,
+            )
+            .unwrap();
+            if is_focused {
+                if let Some(cur) = cursor {
+                    window.paint_quad(cur);
+                }
+            }
+        });
 
         self.input.update(cx, |input, _cx| {
             input.last_layout = Some(line);
             input.last_bounds = Some(bounds);
+            input.scroll_offset = scroll_offset;
         });
     }
 }
@@ -728,6 +749,8 @@ impl Render for TextInput {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .w_full()
+            .min_w(px(0.))
+            .overflow_hidden()
             .rounded(theme.r(8.))
             .border_1()
             .border_color(theme.border_strong)
@@ -740,6 +763,8 @@ impl Render for TextInput {
                 div()
                     .h(px(30.))
                     .w_full()
+                    .min_w(px(0.))
+                    .overflow_hidden()
                     .px(px(10.))
                     .py(px(6.))
                     .child(TextElement { input: cx.entity() }),

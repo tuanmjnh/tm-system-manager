@@ -128,3 +128,94 @@ and `docs/`. For what we merge, read [CONTRIBUTING.md](CONTRIBUTING.md).
 - The gallery and `website/demos/counter` don't commit a `Cargo.lock`.
   `script/sync-lockfile <dir>` derives one from the root lockfile, so update
   only the root `Cargo.lock` when dependencies change.
+
+---
+
+## TM System Manager Conventions & Gotchas
+
+### Popover / `⋮` & Right-Click Context Menus (`src/components/dropdown_menu.rs`)
+
+- **Always anchor `⋮` menus to the button, never the row.** Wrap the trigger
+  button in `let mut more_wrap = div().relative().child(more_btn);` and attach
+  `deferred(dropdown_menu::anchored_at(pos).child(panel)).with_priority(800)` to
+  `more_wrap`. Attaching it to a full-width row/card misaligns the popover when
+  `pos` is `None`.
+- Always reuse `dropdown_menu::anchored_at(pos)` (uses
+  `.snap_to_window_with_margin(px(8.))` so menus never clip window edges); do
+  not duplicate inline `anchored()` blocks in screens.
+- For **right-click**, store `Some(event.position)` in `*_menu_pos`, clear all
+  other modules' `*_open_menu`/`*_menu_pos` flags, and call
+  `cx.stop_propagation()`. For **`⋮` button click**, reset `*_menu_pos = None`.
+- `dropdown_menu::menu_item(id, label, color, &theme, on_click)` returns
+  `AnyElement` directly (do not chain `.child()` / `.on_click()` on it).
+- Register every `*_open_menu` / `*_menu_pos` pair in **both**:
+  1. `click_away_backdrop` (priority `799`)
+  2. `close_top_overlay` (`Escape`)
+- Stop propagation on `MouseButton::Left` inside the popover panel so clicking
+  a menu item does not get dismissed by the backdrop first.
+- Never clear `*_open_menu` inside `render()`.
+- Use `Icon::Ellipsis` for the `⋮` button (`Icon::MoreHorizontal` does not exist).
+
+### Dynamic Height & Inner Scroll on List Pages
+
+- Keep `page_header` and compact status strips fixed at the top; wrap list
+  bodies in:
+  `div().id("...").w_full().max_h(px((self.viewport_height - OFFSET).max(240.0))).overflow_y_scroll()`
+  - `app_manager_screen`: `OFFSET = 305.0`
+  - `data_manager_screen`, `windows_care_screen`, `license_center_screen`: `OFFSET = 235.0`
+- Always assign `.id(...)` before `.overflow_y_scroll()`.
+
+### Slideovers, Modals & Confirm Dialogs
+
+- Put sticky tab switchers and destructive bulk actions (e.g. `Đóng toàn bộ`,
+  `Xóa lịch sử`) in `slideover_footer`, not inside the scrollable body.
+- Require a `destructive` confirm dialog (`DialogKind` + `open_confirm_dialog`)
+  for deleting DB profiles / MongoDB pairs, cleaning Windows targets, stopping
+  all processes, or clearing history.
+- Keep `DialogKind` `Copy`: store pending IDs/paths on `AppView` instead of
+  inside enum variants.
+
+### Persistence (`settings.json` & module JSON files)
+
+- Shared UI preferences (including `preferred_shell`, `quick_launch_as_admin`)
+  live in `Settings` with `#[serde(default)]` and save to `settings.json`.
+- Module configs: `app-manager-workspace.json`, `app-deploy-configs.json`,
+  `app-running-procs.json`, `data-manager-backup.json`,
+  `data-manager-profiles.json`, `mongo-projects.json`,
+  `license-center-config.json`, `ytdlp-config.json`, `ytdlp-history.json`,
+  `window-state.json`.
+- Never persist `TM_PIN` or plaintext DB passwords to disk.
+
+### Windows Shell, Paths & Processes
+
+- Explorer folder opens (`open_folder`, `open_target_folder`): strip `\\?\`,
+  replace `/` with `\`, and invoke `explorer.exe` with
+  `.raw_arg(format!("\"{cleaned}\""))`.
+- PowerShell log tail windows: force UTF-8 console encoding and
+  `Get-Content -Encoding UTF8` via `crate::services::shell::resolve_shell(...)`.
+- App Manager tracks `active_dev_run` and `active_prod_run` independently; kill
+  trees via `kill_process_tree` (`taskkill /T /F`).
+
+### Apps Script, `clasp` & Public Repo Safety
+
+- Never bundle `yt-dlp.exe`, `ffmpeg.exe`, or `ffprobe.exe`.
+- Never commit `apps-script/.clasp.json` or `apps-script/deploy.local.json`
+  (keep both gitignored; commit only `.example` templates).
+- `apps-script/.claspignore` is a strict allowlist (`**/**`,
+  `!Windows&OfficeLicenseManagement.js`, `!appsscript.json`).
+- Deploy via `.\apps-script\deploy.ps1 -Message "..."` (updates the existing
+  versioned deployment, keeping the `/exec` URL intact). Do not run `clasp pull`
+  over local edits. Do not delete `@HEAD`.
+- PowerShell dist scripts (`powershell/dist/Check-License.ps1`,
+  `TM-WinCare-AIO.ps1`) declare `$global:TM_WEB_APP_URL` and related URLs at the
+  top of each file. Remember `irm ... | iex` loads from GitHub `main`, so local
+  edits only take effect after commit + push.
+
+### Verification Before Finishing
+
+- Rust changes:
+  `cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace --quiet && cargo build --release`
+- Apps Script changes:
+  `node apps-script/selftest.js`
+- PowerShell script changes: parse-check with
+  `[System.Management.Automation.Language.Parser]::ParseFile(...)`.

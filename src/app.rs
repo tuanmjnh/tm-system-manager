@@ -330,6 +330,9 @@ pub struct AppView {
     dm_pending_delete_mongo: Option<String>,
     dm_edit_profile_id: Option<String>,
     dm_edit_mongo_id: Option<String>,
+    dm_mongo_mode: crate::modules::data_manager::TargetMode,
+    dm_check_all_busy: bool,
+    dm_probe_status: std::collections::HashMap<String, crate::modules::data_manager::ProbeStatus>,
     dm_open_menu: Option<String>,
     dm_menu_pos: Option<Point<Pixels>>,
     dm_mongo_name_input: Entity<TextInput>,
@@ -773,6 +776,9 @@ impl AppView {
             dm_pending_delete_mongo: None,
             dm_edit_profile_id: None,
             dm_edit_mongo_id: None,
+            dm_mongo_mode: crate::modules::data_manager::TargetMode::Both,
+            dm_check_all_busy: false,
+            dm_probe_status: std::collections::HashMap::new(),
             dm_open_menu: None,
             dm_menu_pos: None,
             dm_mongo_name_input,
@@ -6399,6 +6405,108 @@ impl AppView {
         root
     }
 
+    fn dm_probe_badge(
+        label: &'static str,
+        status: Option<&crate::modules::data_manager::ProbeStatus>,
+        theme: &Theme,
+    ) -> AnyElement {
+        match status {
+            Some(crate::modules::data_manager::ProbeStatus::Checking) => div()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .text_size(px(10.))
+                .text_color(theme.accent)
+                .child(icon(Icon::RefreshCw, 11.0, theme.accent))
+                .child(format!("{label}: ..."))
+                .into_any_element(),
+            Some(crate::modules::data_manager::ProbeStatus::Online(ms)) => div()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .text_size(px(10.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.success)
+                .child(icon(Icon::CircleCheck, 11.0, theme.success))
+                .child(format!("{label}: {ms}ms"))
+                .into_any_element(),
+            Some(crate::modules::data_manager::ProbeStatus::Offline(_)) => div()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .text_size(px(10.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.danger)
+                .child(icon(Icon::CircleX, 11.0, theme.danger))
+                .child(format!("{label}: lỗi"))
+                .into_any_element(),
+            None => div()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .text_size(px(10.))
+                .text_color(theme.muted)
+                .child(div().w(px(6.)).h(px(6.)).rounded_full().bg(theme.border_strong))
+                .child(label)
+                .into_any_element(),
+        }
+    }
+
+    fn spawn_dm_probe(
+        &mut self,
+        key: String,
+        label: String,
+        endpoint: String,
+        show_toast: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.dm_probe_status.insert(
+            key.clone(),
+            crate::modules::data_manager::ProbeStatus::Checking,
+        );
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::modules::data_manager::test_endpoint_tcp(&endpoint, 2500)
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                match res {
+                    Ok(ms) => {
+                        view.dm_probe_status.insert(
+                            key,
+                            crate::modules::data_manager::ProbeStatus::Online(ms),
+                        );
+                        if show_toast {
+                            view.showcase_toast(
+                                ToastKind::Success,
+                                format!("{label}: kết nối OK ({ms} ms)."),
+                                cx,
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        view.dm_probe_status.insert(
+                            key,
+                            crate::modules::data_manager::ProbeStatus::Offline(err.clone()),
+                        );
+                        if show_toast {
+                            view.showcase_toast(
+                                ToastKind::Danger,
+                                format!("{label}: {err}"),
+                                cx,
+                            );
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn data_manager_screen(&mut self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *theme;
         let lang = self.settings.language;
@@ -6470,11 +6578,105 @@ impl AppView {
             cx.notify();
         }));
 
+        let check_all_btn = widgets::icon_button(
+            "dm-check-all",
+            if self.dm_check_all_busy {
+                Icon::RefreshCw
+            } else {
+                Icon::ShieldCheck
+            },
+            if self.dm_check_all_busy {
+                "Đang kiểm tra..."
+            } else {
+                "Kiểm tra tất cả kết nối"
+            },
+            &theme,
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+            if this.dm_check_all_busy {
+                return;
+            }
+            let mut jobs: Vec<(String, String)> = Vec::new();
+            for mp in &this.dm_mongo_projects {
+                if mp.has_local() {
+                    jobs.push((format!("mongo-local:{}", mp.id), mp.local_uri.clone()));
+                }
+                if mp.has_atlas() {
+                    jobs.push((format!("mongo-atlas:{}", mp.id), mp.atlas_uri.clone()));
+                }
+            }
+            for prof in &this.data_manager.profiles {
+                jobs.push((format!("prof:{}", prof.id), prof.endpoint_hint.clone()));
+            }
+            if jobs.is_empty() {
+                this.showcase_toast(ToastKind::Info, "Chưa có kết nối nào để kiểm tra.", cx);
+                return;
+            }
+            this.dm_check_all_busy = true;
+            cx.notify();
+            cx.spawn(async move |this, cx| {
+                let total = jobs.len();
+                let mut ok_count = 0usize;
+                let mut err_count = 0usize;
+                for (key, ep) in jobs {
+                    let key_set = key.clone();
+                    let _ = this.update(cx, |view, cx| {
+                        view.dm_probe_status.insert(
+                            key_set,
+                            crate::modules::data_manager::ProbeStatus::Checking,
+                        );
+                        cx.notify();
+                    });
+                    let res = cx
+                        .background_executor()
+                        .spawn(async move {
+                            crate::modules::data_manager::test_endpoint_tcp(&ep, 2500)
+                        })
+                        .await;
+                    let _ = this.update(cx, |view, cx| {
+                        match res {
+                            Ok(ms) => {
+                                ok_count += 1;
+                                view.dm_probe_status.insert(
+                                    key,
+                                    crate::modules::data_manager::ProbeStatus::Online(ms),
+                                );
+                            }
+                            Err(err) => {
+                                err_count += 1;
+                                view.dm_probe_status.insert(
+                                    key,
+                                    crate::modules::data_manager::ProbeStatus::Offline(err),
+                                );
+                            }
+                        }
+                        cx.notify();
+                    });
+                }
+                let _ = this.update(cx, |view, cx| {
+                    view.dm_check_all_busy = false;
+                    let kind = if err_count == 0 {
+                        ToastKind::Success
+                    } else {
+                        ToastKind::Warning
+                    };
+                    view.showcase_toast(
+                        kind,
+                        format!("Đã kiểm tra {total} kết nối: {ok_count} Online, {err_count} lỗi."),
+                        cx,
+                    );
+                    cx.notify();
+                });
+            })
+            .detach();
+        }));
+
         let header_actions = div()
             .flex()
             .items_center()
             .gap(px(8.))
             .child(add_header_btn)
+            .child(check_all_btn)
             .child(data_config_btn)
             .child(refresh_btn)
             .into_any_element();
@@ -6704,6 +6906,7 @@ impl AppView {
                 if is_prof_menu_open {
                     let ep_test = endpoint_copy.clone();
                     let name_test = name_copy.clone();
+                    let probe_key_prof = format!("prof:{}", profile.id);
                     let panel = div()
                         .w(px(210.))
                         .p(px(4.))
@@ -6726,34 +6929,13 @@ impl AppView {
                             cx.listener(move |this, _: &ClickEvent, _window, cx| {
                                 this.dm_open_menu = None;
                                 this.dm_menu_pos = None;
-                                let ep = ep_test.clone();
-                                let nm = name_test.clone();
-                                cx.spawn(async move |this, cx| {
-                                    let res = cx
-                                        .background_executor()
-                                        .spawn(async move {
-                                            crate::modules::data_manager::test_endpoint_tcp(
-                                                &ep, 2500,
-                                            )
-                                        })
-                                        .await;
-                                    let _ = this.update(cx, |view, cx| {
-                                        match res {
-                                            Ok(ms) => view.showcase_toast(
-                                                ToastKind::Success,
-                                                format!("{nm}: kết nối OK ({ms} ms)."),
-                                                cx,
-                                            ),
-                                            Err(err) => view.showcase_toast(
-                                                ToastKind::Danger,
-                                                format!("{nm}: {err}"),
-                                                cx,
-                                            ),
-                                        }
-                                        cx.notify();
-                                    });
-                                })
-                                .detach();
+                                this.spawn_dm_probe(
+                                    probe_key_prof.clone(),
+                                    name_test.clone(),
+                                    ep_test.clone(),
+                                    true,
+                                    cx,
+                                );
                             }),
                         ))
                         .child(crate::components::dropdown_menu::menu_item(
@@ -6884,10 +7066,23 @@ impl AppView {
                             .min_w(px(0.))
                             .child(
                                 div()
-                                    .text_size(px(13.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.text)
-                                    .child(profile.name.clone()),
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .child(
+                                        div()
+                                            .text_size(px(13.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme.text)
+                                            .child(profile.name.clone()),
+                                    )
+                                    .child(Self::dm_probe_badge(
+                                        "TCP",
+                                        self.dm_probe_status
+                                            .get(&format!("prof:{}", profile.id)),
+                                        &theme,
+                                    )),
                             )
                             .child(
                                 div()
@@ -6918,8 +7113,9 @@ impl AppView {
             .items_center()
             .gap(px(6.))
             .child(
-                widgets::secondary_button(
+                widgets::icon_button(
                     "dm-storage-pick",
+                    Icon::Wrench,
                     crate::i18n::t(lang, "data_mgr.backup_folder"),
                     &theme,
                 )
@@ -6963,8 +7159,9 @@ impl AppView {
                 })),
             )
             .child(
-                widgets::secondary_button(
+                widgets::icon_button(
                     "dm-storage-open",
+                    Icon::FolderOpen,
                     crate::i18n::t(lang, "data_mgr.storage_root_open"),
                     &theme,
                 )
@@ -7410,6 +7607,7 @@ impl AppView {
                                                 this.dm_open_menu = None;
                                                 this.dm_menu_pos = None;
                                                 this.dm_new_provider = crate::modules::data_manager::ProviderId::Mongodb;
+                                                this.dm_mongo_mode = mp_edit.effective_mode();
                                                 this.dm_edit_mongo_id = Some(mp_edit.id.clone());
                                                 this.dm_edit_profile_id = None;
                                                 this.dm_mongo_name_input.update(cx, |i, cx| {
@@ -7434,41 +7632,85 @@ impl AppView {
                                     ))
                                     .child(crate::components::dropdown_menu::menu_item(
                                         format!("mg-m-ping-{}", mp.id),
-                                        "Kiểm tra Local (TCP)",
+                                        "Kiểm tra Local",
                                         theme.accent,
                                         &theme,
                                         {
                                             let luri = mp.local_uri.clone();
                                             let pname = mp.project_name.clone();
+                                            let pk = format!("mongo-local:{}", mp.id);
                                             cx.listener(move |this, _: &ClickEvent, _window, cx| {
                                                 this.dm_open_menu = None;
                                                 this.dm_menu_pos = None;
-                                                let ep = luri.clone();
-                                                let nm = pname.clone();
-                                                cx.spawn(async move |this, cx| {
-                                                    let res = cx
-                                                        .background_executor()
-                                                        .spawn(async move {
-                                                            crate::modules::data_manager::test_endpoint_tcp(&ep, 2500)
-                                                        })
-                                                        .await;
-                                                    let _ = this.update(cx, |view, cx| {
-                                                        match res {
-                                                            Ok(ms) => view.showcase_toast(
-                                                                ToastKind::Success,
-                                                                format!("{nm} (Local): kết nối OK ({ms} ms)."),
-                                                                cx,
-                                                            ),
-                                                            Err(err) => view.showcase_toast(
-                                                                ToastKind::Danger,
-                                                                format!("{nm} (Local): {err}"),
-                                                                cx,
-                                                            ),
-                                                        }
-                                                        cx.notify();
-                                                    });
-                                                })
-                                                .detach();
+                                                this.spawn_dm_probe(
+                                                    pk.clone(),
+                                                    format!("{pname} (Local)"),
+                                                    luri.clone(),
+                                                    true,
+                                                    cx,
+                                                );
+                                            })
+                                        },
+                                    ))
+                                    .child(crate::components::dropdown_menu::menu_item(
+                                        format!("mg-m-ping-atlas-{}", mp.id),
+                                        "Kiểm tra Atlas",
+                                        theme.accent,
+                                        &theme,
+                                        {
+                                            let auri = mp.atlas_uri.clone();
+                                            let pname = mp.project_name.clone();
+                                            let pk = format!("mongo-atlas:{}", mp.id);
+                                            cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                                this.dm_open_menu = None;
+                                                this.dm_menu_pos = None;
+                                                this.spawn_dm_probe(
+                                                    pk.clone(),
+                                                    format!("{pname} (Atlas)"),
+                                                    auri.clone(),
+                                                    true,
+                                                    cx,
+                                                );
+                                            })
+                                        },
+                                    ))
+                                    .child(crate::components::dropdown_menu::menu_item(
+                                        format!("mg-m-ping-both-{}", mp.id),
+                                        "Kiểm tra Local & Atlas",
+                                        theme.text,
+                                        &theme,
+                                        {
+                                            let luri = mp.local_uri.clone();
+                                            let auri = mp.atlas_uri.clone();
+                                            let pname = mp.project_name.clone();
+                                            let pkl = format!("mongo-local:{}", mp.id);
+                                            let pka = format!("mongo-atlas:{}", mp.id);
+                                            cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                                this.dm_open_menu = None;
+                                                this.dm_menu_pos = None;
+                                                if !luri.trim().is_empty() {
+                                                    this.spawn_dm_probe(
+                                                        pkl.clone(),
+                                                        format!("{pname} (Local)"),
+                                                        luri.clone(),
+                                                        false,
+                                                        cx,
+                                                    );
+                                                }
+                                                if !auri.trim().is_empty() {
+                                                    this.spawn_dm_probe(
+                                                        pka.clone(),
+                                                        format!("{pname} (Atlas)"),
+                                                        auri.clone(),
+                                                        false,
+                                                        cx,
+                                                    );
+                                                }
+                                                this.showcase_toast(
+                                                    ToastKind::Info,
+                                                    format!("Đang kiểm tra {pname} (Local & Atlas)..."),
+                                                    cx,
+                                                );
                                             })
                                         },
                                     ))
@@ -7525,13 +7767,47 @@ impl AppView {
                                 .min_w(px(0.))
                                 .child(
                                     div()
-                                        .text_size(px(13.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme.text)
-                                        .child(format!(
-                                            "{}  (Atlas: {atlas_count} · Local: {local_count})",
-                                            mp.project_name
-                                        )),
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap(px(10.))
+                                        .child(
+                                            div()
+                                                .text_size(px(13.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(theme.text)
+                                                .child(match (mp.has_local(), mp.has_atlas()) {
+                                                    (true, true) => format!(
+                                                        "{}  (Atlas: {atlas_count} · Local: {local_count})",
+                                                        mp.project_name
+                                                    ),
+                                                    (true, false) => format!(
+                                                        "{}  (Local: {local_count})",
+                                                        mp.project_name
+                                                    ),
+                                                    (false, true) => format!(
+                                                        "{}  (Atlas: {atlas_count})",
+                                                        mp.project_name
+                                                    ),
+                                                    (false, false) => mp.project_name.clone(),
+                                                }),
+                                        )
+                                        .when(mp.has_local(), |d| {
+                                            d.child(Self::dm_probe_badge(
+                                                "Local",
+                                                self.dm_probe_status
+                                                    .get(&format!("mongo-local:{}", mp.id)),
+                                                &theme,
+                                            ))
+                                        })
+                                        .when(mp.has_atlas(), |d| {
+                                            d.child(Self::dm_probe_badge(
+                                                "Atlas",
+                                                self.dm_probe_status
+                                                    .get(&format!("mongo-atlas:{}", mp.id)),
+                                                &theme,
+                                            ))
+                                        }),
                                 )
                                 .child(
                                     div()
@@ -13891,22 +14167,58 @@ impl AppView {
                 .map(|d| d.as_millis())
                 .unwrap_or(0);
             if this.dm_new_provider == crate::modules::data_manager::ProviderId::Mongodb {
+                let mode = this.dm_mongo_mode;
                 let pname = this.dm_mongo_name_input.read(cx).content().trim().to_string();
-                let l_uri = this.dm_mongo_local_uri_input.read(cx).content().trim().to_string();
-                let l_db = this.dm_mongo_local_db_input.read(cx).content().trim().to_string();
-                let a_uri = this.dm_mongo_atlas_uri_input.read(cx).content().trim().to_string();
-                let a_db = this.dm_mongo_atlas_db_input.read(cx).content().trim().to_string();
-                if pname.is_empty() || (l_uri.is_empty() && a_uri.is_empty()) {
+                let l_uri = if mode.includes_local() {
+                    this.dm_mongo_local_uri_input.read(cx).content().trim().to_string()
+                } else {
+                    String::new()
+                };
+                let l_db = if mode.includes_local() {
+                    this.dm_mongo_local_db_input.read(cx).content().trim().to_string()
+                } else {
+                    String::new()
+                };
+                let a_uri = if mode.includes_cloud() {
+                    this.dm_mongo_atlas_uri_input.read(cx).content().trim().to_string()
+                } else {
+                    String::new()
+                };
+                let a_db = if mode.includes_cloud() {
+                    this.dm_mongo_atlas_db_input.read(cx).content().trim().to_string()
+                } else {
+                    String::new()
+                };
+                let missing_required = pname.is_empty()
+                    || (mode.includes_local() && l_uri.is_empty())
+                    || (mode.includes_cloud() && a_uri.is_empty());
+                if missing_required {
                     this.showcase_toast(
                         ToastKind::Danger,
-                        "Enter project name and at least one MongoDB URI.",
+                        "Nhập tên dự án và đầy đủ URI cho chế độ đã chọn.",
                         cx,
                     );
                     cx.notify();
                     return;
                 }
-                let final_l_db = if l_db.is_empty() { pname.clone() } else { l_db };
-                let final_a_db = if a_db.is_empty() { final_l_db.clone() } else { a_db };
+                let final_l_db = if !mode.includes_local() {
+                    String::new()
+                } else if l_db.is_empty() {
+                    pname.clone()
+                } else {
+                    l_db
+                };
+                let final_a_db = if !mode.includes_cloud() {
+                    String::new()
+                } else if a_db.is_empty() {
+                    if !final_l_db.is_empty() {
+                        final_l_db.clone()
+                    } else {
+                        pname.clone()
+                    }
+                } else {
+                    a_db
+                };
                 if let Some(edit_id) = this.dm_edit_mongo_id.take() {
                     if let Some(existing) = this
                         .dm_mongo_projects
@@ -14059,11 +14371,47 @@ impl AppView {
                     .child(self.dm_secret_input.clone())
             })
             .when(is_mongo, |d| {
-                d.child(self.dm_mongo_name_input.clone())
-                    .child(self.dm_mongo_local_uri_input.clone())
-                    .child(self.dm_mongo_local_db_input.clone())
-                    .child(self.dm_mongo_atlas_uri_input.clone())
-                    .child(self.dm_mongo_atlas_db_input.clone())
+                let mode = self.dm_mongo_mode;
+                let mut mode_pills = div().flex().flex_wrap().items_center().gap(px(6.));
+                for m in crate::modules::data_manager::TargetMode::ALL {
+                    let active = mode == m;
+                    mode_pills = mode_pills.child(
+                        div()
+                            .id(format!("dm-mongo-mode-{}", m.label()))
+                            .cursor_pointer()
+                            .px(px(10.))
+                            .py(px(5.))
+                            .text_size(px(11.))
+                            .font_weight(if active {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .bg(if active { theme.accent } else { theme.bg_alt })
+                            .text_color(if active {
+                                theme.on_accent
+                            } else {
+                                theme.text
+                            })
+                            .border_1()
+                            .border_color(if active { theme.accent } else { theme.border })
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                this.dm_mongo_mode = m;
+                                cx.notify();
+                            }))
+                            .child(m.label()),
+                    );
+                }
+                d.child(mode_pills)
+                    .child(self.dm_mongo_name_input.clone())
+                    .when(mode.includes_local(), |x| {
+                        x.child(self.dm_mongo_local_uri_input.clone())
+                            .child(self.dm_mongo_local_db_input.clone())
+                    })
+                    .when(mode.includes_cloud(), |x| {
+                        x.child(self.dm_mongo_atlas_uri_input.clone())
+                            .child(self.dm_mongo_atlas_db_input.clone())
+                    })
             })
             .child(
                 div()

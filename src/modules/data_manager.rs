@@ -666,6 +666,35 @@ pub fn mask_mongo_uri(uri: &str) -> String {
     }
 }
 
+/// Selects whether a connection manages only Local, only Cloud/Atlas, or both as a sync pair.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TargetMode {
+    LocalOnly,
+    CloudOnly,
+    #[default]
+    Both,
+}
+
+impl TargetMode {
+    pub const ALL: [Self; 3] = [Self::LocalOnly, Self::CloudOnly, Self::Both];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::LocalOnly => "Chỉ Local",
+            Self::CloudOnly => "Chỉ Cloud",
+            Self::Both => "Cả 2 (Local ↔ Cloud)",
+        }
+    }
+
+    pub fn includes_local(self) -> bool {
+        matches!(self, Self::LocalOnly | Self::Both)
+    }
+
+    pub fn includes_cloud(self) -> bool {
+        matches!(self, Self::CloudOnly | Self::Both)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MongoProjectPair {
@@ -675,6 +704,24 @@ pub struct MongoProjectPair {
     pub local_db: String,
     pub atlas_uri: String,
     pub atlas_db: String,
+}
+
+impl MongoProjectPair {
+    pub fn has_local(&self) -> bool {
+        !self.local_uri.trim().is_empty()
+    }
+
+    pub fn has_atlas(&self) -> bool {
+        !self.atlas_uri.trim().is_empty()
+    }
+
+    pub fn effective_mode(&self) -> TargetMode {
+        match (self.has_local(), self.has_atlas()) {
+            (true, false) => TargetMode::LocalOnly,
+            (false, true) => TargetMode::CloudOnly,
+            _ => TargetMode::Both,
+        }
+    }
 }
 
 pub fn mongo_projects_path(app_data_dir: &Path) -> PathBuf {
@@ -884,15 +931,58 @@ pub fn run_mongorestore_hidden(
     Ok(())
 }
 
-/// Lightweight TCP connectivity check for a DB `host:port` or URI.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProbeStatus {
+    Checking,
+    Online(u128),
+    Offline(String),
+}
+
+#[cfg(target_os = "windows")]
+fn resolve_mongodb_srv_first_host(srv_domain: &str) -> Result<String, String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let domain = srv_domain.trim();
+    if domain.is_empty()
+        || !domain
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_')
+    {
+        return Err(format!("Tên miền SRV không hợp lệ: {domain}"));
+    }
+    let ps = format!(
+        "$r = Resolve-DnsName -Name '_mongodb._tcp.{domain}' -Type SRV -ErrorAction Stop | Select-Object -First 1; if ($r) {{ Write-Output \"$($r.NameTarget):$($r.Port)\" }}"
+    );
+    let out = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-Command", &ps])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("Không chạy được Resolve-DnsName: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("Không phân giải được DNS SRV cho {domain}: {}", stderr.trim()));
+    }
+    let line = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::trim)
+        .find(|l| l.contains(':'))
+        .map(str::to_string);
+    line.ok_or_else(|| format!("Không có bản ghi SRV cho _mongodb._tcp.{domain}"))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn resolve_mongodb_srv_first_host(srv_domain: &str) -> Result<String, String> {
+    Err(format!(
+        "URI mongodb+srv://{srv_domain} cần Windows Resolve-DnsName để kiểm tra TCP."
+    ))
+}
+
+/// Lightweight TCP connectivity check for a DB `host:port` or URI (including `mongodb+srv://`).
 /// Returns elapsed milliseconds on success.
 pub fn test_endpoint_tcp(endpoint_or_uri: &str, timeout_ms: u64) -> Result<u128, String> {
     let raw = endpoint_or_uri.trim();
     if raw.is_empty() {
         return Err("Chưa có địa chỉ kết nối.".to_string());
-    }
-    if raw.starts_with("mongodb+srv://") {
-        return Err("URI mongodb+srv:// dùng DNS SRV; hãy dùng nút Backup Atlas để kiểm tra trực tiếp.".to_string());
     }
     let (scheme, rest) = if let Some((s, r)) = raw.split_once("://") {
         (s.to_ascii_lowercase(), r)
@@ -900,20 +990,30 @@ pub fn test_endpoint_tcp(endpoint_or_uri: &str, timeout_ms: u64) -> Result<u128,
         (String::new(), raw)
     };
     let authority = rest.split('/').next().unwrap_or(rest);
-    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let authority = authority.split('?').next().unwrap_or(authority);
+    let hosts_part = authority.rsplit('@').next().unwrap_or(authority);
+    let first_host = hosts_part.split(',').next().unwrap_or(hosts_part).trim();
+
+    let resolved_host_port = if scheme == "mongodb+srv" {
+        let domain = first_host.split(':').next().unwrap_or(first_host);
+        resolve_mongodb_srv_first_host(domain)?
+    } else {
+        first_host.to_string()
+    };
+
     let default_port = match scheme.as_str() {
         "postgres" | "postgresql" => 5432,
         "mysql" | "mariadb" => 3306,
         "redis" | "rediss" => 6379,
-        "mongodb" => 27017,
+        "mongodb" | "mongodb+srv" => 27017,
         "sqlserver" | "mssql" => 1433,
         "elasticsearch" => 9200,
         _ => 0,
     };
-    let addr = if host_port.contains(':') {
-        host_port.to_string()
+    let addr = if resolved_host_port.contains(':') {
+        resolved_host_port
     } else if default_port > 0 {
-        format!("{host_port}:{default_port}")
+        format!("{resolved_host_port}:{default_port}")
     } else {
         return Err(format!("Thiếu cổng (port) trong địa chỉ: {raw}"));
     };

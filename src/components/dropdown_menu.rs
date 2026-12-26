@@ -23,17 +23,21 @@ pub fn click_away_backdrop(
 }
 
 /// Returns an anchored element placed either at an explicit right-click cursor coordinate
-/// or top-right right below a trigger button (`⋮`).
+/// or anchored below a `⋮` trigger button.
+///
+/// IMPORTANT: When `pos` is `None`, ALWAYS mount this inside a tight wrapper around the
+/// trigger button itself (`div().relative().child(trigger_btn).child(deferred(anchored_at(pos).child(panel)).with_priority(800))`).
+/// Never mount it on the full-width row/card container or the menu will align to the wrong corner.
 pub fn anchored_at(pos: Option<gpui::Point<gpui::Pixels>>) -> gpui::Anchored {
     match pos {
         Some(p) => anchored()
             .position(p)
             .anchor(Anchor::TopLeft)
-            .snap_to_window(),
+            .snap_to_window_with_margin(px(8.)),
         None => anchored()
             .anchor(Anchor::TopRight)
             .offset(point(px(0.), px(4.)))
-            .snap_to_window(),
+            .snap_to_window_with_margin(px(8.)),
     }
 }
 
