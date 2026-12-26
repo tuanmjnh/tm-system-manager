@@ -38,6 +38,66 @@ Keep `Danh_Sach_May` as a read-only rollback copy. `setupFormAndTrigger` and
 in `ScanHistory` as `Device_ID = UNRESOLVED:FORM`, `Sync_Status = unresolved`,
 and never touch `Devices`.
 
+## Fast CLI deploy with `clasp` (public repo safe)
+
+Updating an existing deployment keeps the same `/exec` URL, so you do **not**
+need to change `$global:TM_WEB_APP_URL` in the PowerShell scripts or the URL
+configured in TM System Manager. Only creating a *new* deployment generates a
+new URL.
+
+This folder includes:
+- `.claspignore` — pushes only `Windows&OfficeLicenseManagement.js` (and
+  `appsscript.json` if present); ignores `selftest.js`, `README.md`, and local
+  config files.
+- `.clasp.json.example` — template with a placeholder `scriptId`.
+- `.clasp.json` is gitignored so your real `scriptId` is never committed to a
+  public repository.
+
+### One-time setup
+
+1. Install `clasp` and sign in:
+   ```powershell
+   npm install -g @google/clasp
+   clasp login
+   ```
+2. Enable **Google Apps Script API** at
+   `https://script.google.com/home/usersettings`.
+3. Copy the template inside `apps-script/` and fill in your real `scriptId`:
+   ```powershell
+   Copy-Item apps-script\.clasp.json.example apps-script\.clasp.json
+   ```
+4. List existing deployments once to grab your `<DEPLOYMENT_ID>`:
+   ```powershell
+   cd apps-script
+   clasp deployments
+   ```
+
+### Update & deploy in one command
+
+1. Copy the deployment template once and fill in your versioned `<DEPLOYMENT_ID>`
+   (do **not** use `@HEAD` — `@HEAD` is Google's built-in test deployment and
+   cannot be deleted):
+   ```powershell
+   Copy-Item apps-script\deploy.local.json.example apps-script\deploy.local.json
+   ```
+   (`deploy.local.json` is gitignored so your ID is never committed.)
+
+2. Each time you update `Windows&OfficeLicenseManagement.js`, run:
+   ```powershell
+   .\apps-script\deploy.ps1 -Message "Update v4"
+   ```
+   This runs `selftest.js`, executes `clasp push --force`, and updates the
+   existing deployment in place (`clasp deploy -i <DEPLOYMENT_ID>`) while keeping
+   the `/exec` URL unchanged. Pass `-SkipTest` to skip the offline test if needed.
+
+> **Note:** On PowerShell scripts, the endpoint URLs are placed at the top of
+> both `powershell/dist/Check-License.ps1` and `powershell/dist/TM-WinCare-AIO.ps1`
+> (`$global:TM_WEB_APP_URL`, `$global:TM_GOOGLE_FORM_URL`,
+> `$global:TM_PREFILL_TEMPLATE`, `$global:TM_GOOGLE_SHEET_URL`) so they are easy
+> to locate if you ever create a brand-new deployment.
+>
+> Never commit `.clasp.json`, `TM_PIN`, or deployment credentials to a public repo.
+
 ## Writing a scan, retries and rollback
 
 Each scan is written inside one script lock. Before any write, the endpoint

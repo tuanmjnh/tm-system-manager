@@ -436,6 +436,9 @@ pub struct BackupScheduleConfig {
     pub interval: String,
     #[serde(default)]
     pub target_dir: String,
+    /// Retention count: keep only the newest N timestamp backups per project/env (0 = keep all).
+    #[serde(default)]
+    pub keep_last_n: usize,
 }
 
 fn default_backup_interval() -> String {
@@ -448,6 +451,7 @@ impl Default for BackupScheduleConfig {
             enabled: false,
             interval: default_backup_interval(),
             target_dir: String::new(),
+            keep_last_n: 0,
         }
     }
 }
@@ -481,6 +485,17 @@ impl BackupScheduleConfig {
             "daily" => "weekly".to_string(),
             "weekly" => "manual".to_string(),
             _ => "daily".to_string(),
+        }
+    }
+
+    /// Returns the configured backup/restore root folder, falling back to
+    /// `DEFAULT_MONGO_BACKUP_ROOT` when unset or blank.
+    pub fn effective_root(&self) -> PathBuf {
+        let trimmed = self.target_dir.trim();
+        if trimmed.is_empty() {
+            PathBuf::from(DEFAULT_MONGO_BACKUP_ROOT)
+        } else {
+            PathBuf::from(trimmed)
         }
     }
 }
@@ -727,6 +742,27 @@ pub fn list_mongo_backups(
     out
 }
 
+/// Removes older backup folders beyond `keep_last_n` (0 = disabled, keeps all).
+/// Returns the number of folders deleted.
+pub fn prune_old_mongo_backups(
+    backup_root: &Path,
+    project_name: &str,
+    env_dir: &str,
+    keep_last_n: usize,
+) -> usize {
+    if keep_last_n == 0 {
+        return 0;
+    }
+    let backups = list_mongo_backups(backup_root, project_name, env_dir);
+    let mut removed = 0usize;
+    for old in backups.into_iter().skip(keep_last_n) {
+        if std::fs::remove_dir_all(&old.path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
 pub fn mongo_log_path(app_data_dir: Option<&Path>, project_name: &str, op: &str) -> PathBuf {
     let base = app_data_dir
         .map(|d| d.join("logs"))
@@ -846,6 +882,52 @@ pub fn run_mongorestore_hidden(
         let _ = (mongorestore_bin, file, file_err);
     }
     Ok(())
+}
+
+/// Lightweight TCP connectivity check for a DB `host:port` or URI.
+/// Returns elapsed milliseconds on success.
+pub fn test_endpoint_tcp(endpoint_or_uri: &str, timeout_ms: u64) -> Result<u128, String> {
+    let raw = endpoint_or_uri.trim();
+    if raw.is_empty() {
+        return Err("Chưa có địa chỉ kết nối.".to_string());
+    }
+    if raw.starts_with("mongodb+srv://") {
+        return Err("URI mongodb+srv:// dùng DNS SRV; hãy dùng nút Backup Atlas để kiểm tra trực tiếp.".to_string());
+    }
+    let (scheme, rest) = if let Some((s, r)) = raw.split_once("://") {
+        (s.to_ascii_lowercase(), r)
+    } else {
+        (String::new(), raw)
+    };
+    let authority = rest.split('/').next().unwrap_or(rest);
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let default_port = match scheme.as_str() {
+        "postgres" | "postgresql" => 5432,
+        "mysql" | "mariadb" => 3306,
+        "redis" | "rediss" => 6379,
+        "mongodb" => 27017,
+        "sqlserver" | "mssql" => 1433,
+        "elasticsearch" => 9200,
+        _ => 0,
+    };
+    let addr = if host_port.contains(':') {
+        host_port.to_string()
+    } else if default_port > 0 {
+        format!("{host_port}:{default_port}")
+    } else {
+        return Err(format!("Thiếu cổng (port) trong địa chỉ: {raw}"));
+    };
+    use std::net::{TcpStream, ToSocketAddrs};
+    use std::time::{Duration, Instant};
+    let sock = addr
+        .to_socket_addrs()
+        .map_err(|e| format!("Không phân giải được {addr}: {e}"))?
+        .next()
+        .ok_or_else(|| format!("Không tìm thấy địa chỉ IP cho {addr}"))?;
+    let start = Instant::now();
+    TcpStream::connect_timeout(&sock, Duration::from_millis(timeout_ms))
+        .map_err(|e| format!("Không kết nối được {addr}: {e}"))?;
+    Ok(start.elapsed().as_millis())
 }
 
 #[cfg(test)]
@@ -1051,5 +1133,11 @@ mod tests {
         assert_eq!(listed.len(), 2);
         assert_eq!(listed[0].label, "2026-02-01_10-00-00");
         assert_eq!(listed[0].size_bytes, 5);
+
+        let removed = prune_old_mongo_backups(dir.path(), "sen-tuan", "Atlas", 1);
+        assert_eq!(removed, 1);
+        let after = list_mongo_backups(dir.path(), "sen-tuan", "Atlas");
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].label, "2026-02-01_10-00-00");
     }
 }

@@ -1496,8 +1496,9 @@ function doPost(e) {
       return invalidField_(requestId, deviceId, "scan.scanId");
     }
 
-    const expectedPin =
-      PropertiesService.getScriptProperties().getProperty("TM_PIN");
+    const expectedPin = String(
+      PropertiesService.getScriptProperties().getProperty("TM_PIN") || "",
+    ).trim();
     if (!expectedPin) {
       return jsonOutput_({
         requestId: requestId,
@@ -1510,7 +1511,7 @@ function doPost(e) {
     const providedPin =
       data.secretPin === null || data.secretPin === undefined
         ? ""
-        : String(data.secretPin);
+        : String(data.secretPin).trim();
     const now = Date.now();
     const lockedMs = pinLockRemainingMs_(now);
     if (lockedMs > 0) {

@@ -200,6 +200,8 @@ pub struct Settings {
     pub ask_before_install: bool,
     /// Preferred PowerShell / shell executable path (empty = auto, preferring `pwsh` 7+).
     pub preferred_shell: String,
+    /// Run Quick Launch PowerShell scripts elevated as Administrator (UAC).
+    pub quick_launch_as_admin: bool,
 }
 
 impl Default for Settings {
@@ -227,6 +229,7 @@ impl Default for Settings {
                 .to_string(),
             ask_before_install: true,
             preferred_shell: String::new(),
+            quick_launch_as_admin: false,
         }
     }
 }

@@ -200,6 +200,140 @@ pub fn query_recycle_bin_size() -> Option<u64> {
     None
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CleanResult {
+    pub removed: usize,
+    pub freed_bytes: u64,
+    pub skipped: usize,
+}
+
+#[cfg(target_os = "windows")]
+pub fn empty_recycle_bin() -> Result<(), String> {
+    const SHERB_NOCONFIRMATION: u32 = 0x0000_0001;
+    const SHERB_NOPROGRESSUI: u32 = 0x0000_0002;
+    const SHERB_NOSOUND: u32 = 0x0000_0004;
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHEmptyRecycleBinW(
+            hwnd: *mut std::ffi::c_void,
+            psz_root_path: *const u16,
+            dw_flags: u32,
+        ) -> i32;
+    }
+    let hr = unsafe {
+        SHEmptyRecycleBinW(
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND,
+        )
+    };
+    // S_OK (0) or E_UNEXPECTED (0x8000FFFF when already empty)
+    if hr == 0 || hr as u32 == 0x8000_FFFF {
+        Ok(())
+    } else {
+        Err(format!("SHEmptyRecycleBinW lỗi (0x{:08X})", hr as u32))
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn empty_recycle_bin() -> Result<(), String> {
+    Err("Chỉ hỗ trợ trên Windows.".to_string())
+}
+
+/// Safely removes children inside `dir` without deleting `dir` itself.
+/// Locked or permission-denied entries are counted in `skipped`.
+pub fn clean_target_dir(dir: &std::path::Path) -> Result<CleanResult, String> {
+    if !dir.exists() {
+        return Ok(CleanResult::default());
+    }
+    let entries = std::fs::read_dir(dir)
+        .map_err(|e| format!("Không thể đọc thư mục {}: {e}", dir.display()))?;
+    let mut res = CleanResult::default();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else {
+            res.skipped += 1;
+            continue;
+        };
+        if meta.is_file() {
+            let len = meta.len();
+            if std::fs::remove_file(&path).is_ok() {
+                res.removed += 1;
+                res.freed_bytes = res.freed_bytes.saturating_add(len);
+            } else {
+                res.skipped += 1;
+            }
+        } else if meta.is_dir() {
+            let (dir_bytes, _) = measure_dir_size_bounded(&path, 2000);
+            if std::fs::remove_dir_all(&path).is_ok() {
+                res.removed += 1;
+                res.freed_bytes = res.freed_bytes.saturating_add(dir_bytes);
+            } else {
+                // Best-effort partial cleanup inside subdirectory.
+                let sub = clean_target_dir(&path).unwrap_or_default();
+                res.removed += sub.removed;
+                res.freed_bytes = res.freed_bytes.saturating_add(sub.freed_bytes);
+                res.skipped += sub.skipped.max(1);
+            }
+        }
+    }
+    Ok(res)
+}
+
+pub fn clean_target(
+    spec_id: &str,
+    resolved_path: Option<&std::path::Path>,
+) -> Result<CleanResult, String> {
+    if spec_id == "CLEAN_RECYCLE_BIN" {
+        let before = query_recycle_bin_size().unwrap_or(0);
+        empty_recycle_bin()?;
+        return Ok(CleanResult {
+            removed: usize::from(before > 0),
+            freed_bytes: before,
+            skipped: 0,
+        });
+    }
+    let Some(dir) = resolved_path else {
+        return Err("Không tìm thấy đường dẫn thư mục.".to_string());
+    };
+    clean_target_dir(dir)
+}
+
+pub fn open_target_folder(
+    spec_id: &str,
+    resolved_path: Option<&std::path::Path>,
+) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        if spec_id == "CLEAN_RECYCLE_BIN" {
+            std::process::Command::new("explorer.exe")
+                .arg("shell:RecycleBinFolder")
+                .spawn()
+                .map_err(|e| e.to_string())?;
+            return Ok(());
+        }
+        let Some(path) = resolved_path else {
+            return Err("Không tìm thấy đường dẫn thư mục.".to_string());
+        };
+        if !path.exists() {
+            return Err(format!("Thư mục không tồn tại: {}", path.display()));
+        }
+        let s = path.to_string_lossy();
+        let cleaned = s.strip_prefix(r"\\?\").unwrap_or(&s).replace('/', "\\");
+        std::process::Command::new("explorer.exe")
+            .raw_arg(format!("\"{cleaned}\""))
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (spec_id, resolved_path);
+        Err("Chỉ hỗ trợ trên Windows.".to_string())
+    }
+}
+
 pub fn format_bytes(bytes: u64, truncated: bool) -> String {
     const KB: f64 = 1024.0;
     const MB: f64 = KB * 1024.0;
@@ -368,5 +502,24 @@ mod tests {
         assert_eq!(format_bytes(2048, false), "2 KB");
         assert_eq!(format_bytes(5 * 1024 * 1024, true), "5.0 MB+");
         assert_eq!(format_bytes(2 * 1024 * 1024 * 1024, false), "2.00 GB");
+    }
+
+    #[test]
+    fn clean_target_dir_removes_children_and_keeps_root() {
+        let dir = tempfile::tempdir().expect("create tempdir");
+        std::fs::write(dir.path().join("tmp1.log"), vec![1u8; 64]).expect("write tmp1");
+        let sub = dir.path().join("nested");
+        std::fs::create_dir(&sub).expect("create nested");
+        std::fs::write(sub.join("tmp2.log"), vec![2u8; 36]).expect("write tmp2");
+
+        let res = clean_target_dir(dir.path()).expect("clean dir");
+        assert!(dir.path().exists(), "root directory must remain");
+        assert_eq!(res.removed, 2);
+        assert_eq!(res.freed_bytes, 100);
+        assert_eq!(res.skipped, 0);
+        assert_eq!(
+            std::fs::read_dir(dir.path()).expect("read dir").count(),
+            0
+        );
     }
 }

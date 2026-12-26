@@ -23,6 +23,11 @@
 .env
 .env.*
 !.env.example
+.clasp.json
+apps-script/.clasp.json
+!apps-script/.clasp.json.example
+apps-script/deploy.local.json
+!apps-script/deploy.local.json.example
 /keys/
 
 # OS files

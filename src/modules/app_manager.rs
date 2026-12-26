@@ -110,8 +110,11 @@ pub fn read_package_dev_script(project_dir: &Path) -> Option<(String, Option<u16
     None
 }
 
-/// Auto-assigns unique Dev ports across all scanned projects (preserving explicit / `dev:local`
-/// ports when free, and bumping collisions upward so every app can run in parallel).
+/// Auto-assigns unique Dev ports across all scanned projects in **2 passes**:
+/// 1. Pass 1: Always honor and reserve ports declared in `package.json` `scripts["dev:local"]`
+///    (or `scripts["dev"]`) first — so generic apps sorted earlier alphabetically never steal them.
+/// 2. Pass 2: For apps without an explicit script port, keep their saved port if free, or bump
+///    to the next free port avoiding both Dev and Prod (`+prod_offset`) collisions.
 pub fn auto_assign_ports(
     projects: &[WorkspaceProject],
     configs: &mut BTreeMap<String, AppDeployConfig>,
@@ -120,7 +123,16 @@ pub fn auto_assign_ports(
     let mut used = std::collections::HashSet::<u16>::new();
     let mut updated = 0usize;
 
-    for proj in projects {
+    let scanned: Vec<Option<(String, Option<u16>)>> = projects
+        .iter()
+        .map(|proj| read_package_dev_script(&proj.path))
+        .collect();
+
+    // Pass 1: Reserve explicit script ports (dev:local > dev) first.
+    for (proj, script_info) in projects.iter().zip(scanned.iter()) {
+        let Some((cmd, Some(explicit_port))) = script_info else {
+            continue;
+        };
         let key = proj.path.display().to_string();
         let entry = configs.entry(key).or_insert_with(|| AppDeployConfig {
             prod_dir: String::new(),
@@ -129,17 +141,39 @@ pub fn auto_assign_ports(
             dev_port: None,
             last_built_at: None,
         });
+        entry.dev_command = cmd.clone();
+        let mut candidate = *explicit_port;
+        while used.contains(&candidate) || used.contains(&candidate.saturating_add(prod_offset)) {
+            candidate = candidate.saturating_add(1);
+        }
+        used.insert(candidate);
+        used.insert(candidate.saturating_add(prod_offset));
+        if entry.dev_port != Some(candidate) {
+            entry.dev_port = Some(candidate);
+            updated += 1;
+        }
+    }
 
-        let mut preferred = entry.dev_port;
-        if let Some((cmd, parsed_port)) = read_package_dev_script(&proj.path) {
+    // Pass 2: Assign remaining apps without explicit script ports.
+    for (proj, script_info) in projects.iter().zip(scanned.iter()) {
+        if matches!(script_info, Some((_, Some(_)))) {
+            continue;
+        }
+        let key = proj.path.display().to_string();
+        let entry = configs.entry(key).or_insert_with(|| AppDeployConfig {
+            prod_dir: String::new(),
+            dev_command: proj.dev_command.clone(),
+            build_command: proj.build_command.clone(),
+            dev_port: None,
+            last_built_at: None,
+        });
+        if let Some((cmd, _)) = script_info {
             if entry.dev_command.is_empty() || entry.dev_command == "npm run dev" {
-                entry.dev_command = cmd;
-            }
-            if preferred.is_none() {
-                preferred = parsed_port;
+                entry.dev_command = cmd.clone();
             }
         }
-        let mut candidate = preferred
+        let mut candidate = entry
+            .dev_port
             .or_else(|| suggested_dev_port(&proj.stacks))
             .unwrap_or(3000);
         while used.contains(&candidate) || used.contains(&candidate.saturating_add(prod_offset)) {
@@ -260,41 +294,155 @@ pub fn open_folder(path: &Path) {
     }
 }
 
+/// Builds a Windows cmd prefix that sets `PORT` and `NITRO_PORT` for side-by-side Dev/Prod runs.
+pub fn format_port_env_prefix(port: Option<u16>) -> String {
+    match port {
+        Some(p) => format!("set PORT={p} && set NITRO_PORT={p} && "),
+        None => String::new(),
+    }
+}
+
 /// Runs the deployed production binary/server from `prod_dir` (never from `target/`).
 /// Supports Rust `*.exe`, Nuxt `.output/server/index.mjs`, Next `.next/`, and static `index.html`.
 pub fn run_prod_executable(prod_dir: &Path) -> Result<String, String> {
+    run_prod_executable_with_options(prod_dir, None, false, None).map(|(msg, _)| msg)
+}
+
+/// Runs a production/built artifact respecting `hide_cmd`, optional `port` (`PORT`/`NITRO_PORT`),
+/// and optional `log_path` when running hidden. Returns `(message, spawned_pid)`.
+pub fn run_prod_executable_with_options(
+    prod_dir: &Path,
+    port: Option<u16>,
+    hide_cmd: bool,
+    log_path: Option<&Path>,
+) -> Result<(String, Option<u32>), String> {
     if let Some(exe) = find_prod_executable(prod_dir) {
         #[cfg(target_os = "windows")]
         {
-            std::process::Command::new(&exe)
-                .current_dir(prod_dir)
+            let mut cmd = std::process::Command::new(&exe);
+            cmd.current_dir(prod_dir);
+            if let Some(p) = port {
+                cmd.env("PORT", p.to_string())
+                    .env("NITRO_PORT", p.to_string());
+            }
+            let child = cmd
                 .spawn()
                 .map_err(|e| format!("Failed to launch '{}': {e}", exe.display()))?;
+            return Ok((format!("Launched {}", exe.display()), Some(child.id())));
         }
-        return Ok(format!("Launched {}", exe.display()));
+        #[cfg(not(target_os = "windows"))]
+        {
+            return Ok((format!("Launched {}", exe.display()), None));
+        }
     }
     let nuxt_entry = prod_dir.join(".output").join("server").join("index.mjs");
     if nuxt_entry.is_file() {
-        launch_command_in_terminal(
-            prod_dir,
-            "Nuxt Prod",
-            "node .output/server/index.mjs",
+        let cmd = format!(
+            "{}node .output/server/index.mjs",
+            format_port_env_prefix(port)
         );
-        return Ok(format!("Started Nuxt server from {}", prod_dir.display()));
+        let pid = if hide_cmd {
+            if let Some(lp) = log_path {
+                Some(spawn_hidden_to_log(prod_dir, &cmd, lp)?)
+            } else {
+                launch_command_in_terminal(prod_dir, "Nuxt Prod", &cmd);
+                None
+            }
+        } else {
+            launch_command_in_terminal(prod_dir, "Nuxt Prod", &cmd);
+            None
+        };
+        let msg = match port {
+            Some(p) => format!("Started Nuxt server on :{p} from {}", prod_dir.display()),
+            None => format!("Started Nuxt server from {}", prod_dir.display()),
+        };
+        return Ok((msg, pid));
     }
     let index = prod_dir.join("index.html");
     if index.is_file() {
         open_folder(prod_dir);
-        return Ok(format!("Opened {}", prod_dir.display()));
+        return Ok((format!("Opened {}", prod_dir.display()), None));
     }
     if prod_dir.join(".next").is_dir() {
-        launch_command_in_terminal(prod_dir, "Next Prod", "npm run start");
-        return Ok(format!("Started Next server from {}", prod_dir.display()));
+        let cmd = format!("{}npm run start", format_port_env_prefix(port));
+        let pid = if hide_cmd {
+            if let Some(lp) = log_path {
+                Some(spawn_hidden_to_log(prod_dir, &cmd, lp)?)
+            } else {
+                launch_command_in_terminal(prod_dir, "Next Prod", &cmd);
+                None
+            }
+        } else {
+            launch_command_in_terminal(prod_dir, "Next Prod", &cmd);
+            None
+        };
+        let msg = match port {
+            Some(p) => format!("Started Next server on :{p} from {}", prod_dir.display()),
+            None => format!("Started Next server from {}", prod_dir.display()),
+        };
+        return Ok((msg, pid));
     }
     Err(format!(
         "No production build found in '{}'. Run Build & Deploy Prod first.",
         prod_dir.display()
     ))
+}
+
+/// Spawns a long-running command hidden (`CREATE_NO_WINDOW`) writing stdout+stderr to `log_path`.
+/// Returns the spawned OS process ID so the user can stop it later.
+pub fn spawn_hidden_to_log(workdir: &Path, command: &str, log_path: &Path) -> Result<u32, String> {
+    if let Some(parent) = log_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let file = std::fs::File::create(log_path)
+        .map_err(|e| format!("Failed to create log '{}': {e}", log_path.display()))?;
+    let file_err = file
+        .try_clone()
+        .map_err(|e| format!("Failed to clone log handle: {e}"))?;
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let child = std::process::Command::new("cmd")
+            .args(["/C", command])
+            .current_dir(workdir)
+            .stdout(file)
+            .stderr(file_err)
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("Failed to spawn command: {e}"))?;
+        Ok(child.id())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (workdir, command, file, file_err);
+        Ok(0)
+    }
+}
+
+/// Terminates a spawned process and all child processes (e.g. `node` spawned by `cmd /C`).
+pub fn kill_process_tree(pid: u32) -> Result<(), String> {
+    if pid == 0 {
+        return Ok(());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let status = std::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .map_err(|e| format!("Failed to invoke taskkill: {e}"))?;
+        if !status.success() {
+            return Err(format!("taskkill exited with {status}"));
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = pid;
+    }
+    Ok(())
 }
 
 /// Checks if a build artifact already exists inside `source_root`.
@@ -475,7 +623,7 @@ pub fn discover_workspace(root: &Path) -> Result<Vec<WorkspaceProject>, String> 
     Ok(projects)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProcessRunKind {
     Dev,
     BuildDeploy,
@@ -492,14 +640,14 @@ impl ProcessRunKind {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProcessRunStatus {
     Running,
     Success,
     Error(String),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProcessRunRecord {
     pub id: u64,
     pub app_name: String,
@@ -510,6 +658,238 @@ pub struct ProcessRunRecord {
     pub started_at: String,
     pub finished_at: Option<String>,
     pub exit_code: Option<i32>,
+    pub pid: Option<u32>,
+}
+
+pub fn running_procs_path(app_data_dir: &Path) -> PathBuf {
+    app_data_dir.join("app-running-procs.json")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChildProcessInfo {
+    pub pid: u32,
+    pub name: String,
+    pub memory_bytes: u64,
+}
+
+/// Returns detailed info (PID, exe name, working set bytes) for `root_pid` and all descendants.
+#[cfg(target_os = "windows")]
+pub fn query_process_tree_details(root_pid: u32) -> Vec<ChildProcessInfo> {
+    use std::collections::{HashMap, VecDeque};
+    use std::ffi::c_void;
+
+    if root_pid == 0 {
+        return Vec::new();
+    }
+
+    const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const PROCESS_VM_READ: u32 = 0x0010;
+    const INVALID_HANDLE: *mut c_void = -1isize as *mut c_void;
+
+    #[repr(C)]
+    struct ProcessEntry32W {
+        dw_size: u32,
+        cnt_usage: u32,
+        th32_process_id: u32,
+        th32_default_heap_id: usize,
+        th32_module_id: u32,
+        cnt_threads: u32,
+        th32_parent_process_id: u32,
+        pc_pri_class_base: i32,
+        dw_flags: u32,
+        sz_exe_file: [u16; 260],
+    }
+
+    #[repr(C)]
+    struct ProcessMemoryCounters {
+        cb: u32,
+        page_fault_count: u32,
+        peak_working_set_size: usize,
+        working_set_size: usize,
+        quota_peak_paged_pool_usage: usize,
+        quota_paged_pool_usage: usize,
+        quota_peak_non_paged_pool_usage: usize,
+        quota_non_paged_pool_usage: usize,
+        pagefile_usage: usize,
+        peak_pagefile_usage: usize,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateToolhelp32Snapshot(dw_flags: u32, th32_process_id: u32) -> *mut c_void;
+        fn Process32FirstW(h_snapshot: *mut c_void, lppe: *mut ProcessEntry32W) -> i32;
+        fn Process32NextW(h_snapshot: *mut c_void, lppe: *mut ProcessEntry32W) -> i32;
+        fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32)
+            -> *mut c_void;
+        fn CloseHandle(h_object: *mut c_void) -> i32;
+        fn K32GetProcessMemoryInfo(
+            h_process: *mut c_void,
+            ppsmem_counters: *mut ProcessMemoryCounters,
+            cb: u32,
+        ) -> i32;
+    }
+
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snap == INVALID_HANDLE || snap.is_null() {
+        return Vec::new();
+    }
+
+    let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
+    let mut names: HashMap<u32, String> = HashMap::new();
+    let mut entry = ProcessEntry32W {
+        dw_size: std::mem::size_of::<ProcessEntry32W>() as u32,
+        cnt_usage: 0,
+        th32_process_id: 0,
+        th32_default_heap_id: 0,
+        th32_module_id: 0,
+        cnt_threads: 0,
+        th32_parent_process_id: 0,
+        pc_pri_class_base: 0,
+        dw_flags: 0,
+        sz_exe_file: [0u16; 260],
+    };
+
+    if unsafe { Process32FirstW(snap, &mut entry) } != 0 {
+        loop {
+            let len = entry
+                .sz_exe_file
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(entry.sz_exe_file.len());
+            names.insert(
+                entry.th32_process_id,
+                String::from_utf16_lossy(&entry.sz_exe_file[..len]),
+            );
+            children
+                .entry(entry.th32_parent_process_id)
+                .or_default()
+                .push(entry.th32_process_id);
+            if unsafe { Process32NextW(snap, &mut entry) } == 0 {
+                break;
+            }
+        }
+    }
+    unsafe { CloseHandle(snap) };
+
+    let mut queue = VecDeque::new();
+    queue.push_back(root_pid);
+    let mut result = Vec::new();
+    while let Some(pid) = queue.pop_front() {
+        let mut memory_bytes = 0u64;
+        let handle = unsafe {
+            OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ,
+                0,
+                pid,
+            )
+        };
+        if !handle.is_null() {
+            let mut counters = ProcessMemoryCounters {
+                cb: std::mem::size_of::<ProcessMemoryCounters>() as u32,
+                page_fault_count: 0,
+                peak_working_set_size: 0,
+                working_set_size: 0,
+                quota_peak_paged_pool_usage: 0,
+                quota_paged_pool_usage: 0,
+                quota_peak_non_paged_pool_usage: 0,
+                quota_non_paged_pool_usage: 0,
+                pagefile_usage: 0,
+                peak_pagefile_usage: 0,
+            };
+            if unsafe { K32GetProcessMemoryInfo(handle, &mut counters, counters.cb) } != 0 {
+                memory_bytes = counters.working_set_size as u64;
+            }
+            unsafe { CloseHandle(handle) };
+        }
+        if let Some(name) = names.get(&pid) {
+            result.push(ChildProcessInfo {
+                pid,
+                name: name.clone(),
+                memory_bytes,
+            });
+        }
+        if let Some(kids) = children.get(&pid) {
+            for &kid in kids {
+                queue.push_back(kid);
+            }
+        }
+    }
+    result
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn query_process_tree_details(_root_pid: u32) -> Vec<ChildProcessInfo> {
+    Vec::new()
+}
+
+/// Returns total Working Set memory (bytes) of `root_pid` and all its descendant processes.
+/// Uses native Windows Toolhelp32 + PSAPI (`<1 ms`, no subprocess).
+pub fn query_process_tree_memory_bytes(root_pid: u32) -> Option<u64> {
+    let details = query_process_tree_details(root_pid);
+    if details.is_empty() {
+        return None;
+    }
+    Some(details.iter().map(|d| d.memory_bytes).sum())
+}
+
+/// Checks whether an OS process with `pid` is still alive.
+pub fn is_pid_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let Ok(out) = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        else {
+            return false;
+        };
+        if !out.status.success() {
+            return false;
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let needle = format!("\"{pid}\"");
+        text.contains(&needle)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+/// Saves currently running processes with PIDs so they survive app restarts.
+pub fn save_running_procs(app_data_dir: &Path, runs: &[ProcessRunRecord]) {
+    let alive: Vec<&ProcessRunRecord> = runs
+        .iter()
+        .filter(|r| matches!(r.status, ProcessRunStatus::Running) && r.pid.is_some())
+        .collect();
+    if let Ok(json) = serde_json::to_string_pretty(&alive) {
+        let _ = std::fs::create_dir_all(app_data_dir);
+        let _ = std::fs::write(running_procs_path(app_data_dir), json);
+    }
+}
+
+/// Loads saved running processes and keeps only those whose OS PID is still alive.
+pub fn load_alive_procs(app_data_dir: Option<&Path>) -> Vec<ProcessRunRecord> {
+    let Some(dir) = app_data_dir else {
+        return Vec::new();
+    };
+    let Ok(raw) = std::fs::read_to_string(running_procs_path(dir)) else {
+        return Vec::new();
+    };
+    let Ok(parsed) = serde_json::from_str::<Vec<ProcessRunRecord>>(&raw) else {
+        return Vec::new();
+    };
+    parsed
+        .into_iter()
+        .filter(|r| r.pid.is_some_and(is_pid_alive))
+        .collect()
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -960,6 +1340,15 @@ mod tests {
     }
 
     #[test]
+    fn format_port_env_prefix_sets_port_and_nitro_port() {
+        assert_eq!(format_port_env_prefix(None), "");
+        assert_eq!(
+            format_port_env_prefix(Some(3100)),
+            "set PORT=3100 && set NITRO_PORT=3100 && "
+        );
+    }
+
+    #[test]
     fn auto_assign_ports_reads_dev_local_and_resolves_collisions() {
         let d1 = tempfile::tempdir().unwrap();
         let d2 = tempfile::tempdir().unwrap();
@@ -996,7 +1385,43 @@ mod tests {
         let p2 = configs[&d2.path().display().to_string()].dev_port.unwrap();
         assert_eq!(p1, 3010);
         assert_ne!(p1, p2);
-        assert_eq!(configs[&d1.path().display().to_string()].dev_command, "npm run dev:local");
+        assert_eq!(
+            configs[&d1.path().display().to_string()].dev_command,
+            "npm run dev:local"
+        );
+    }
+
+    #[test]
+    fn auto_assign_ports_reserves_dev_local_before_generic_apps() {
+        let d_generic = tempfile::tempdir().unwrap();
+        let d_cms = tempfile::tempdir().unwrap();
+        std::fs::write(d_generic.path().join("package.json"), r#"{"scripts":{"dev":"node index.js"}}"#).unwrap();
+        std::fs::write(
+            d_cms.path().join("package.json"),
+            r#"{"scripts":{"dev:local":"nuxt dev --port 3000"}}"#,
+        )
+        .unwrap();
+        let projects = vec![
+            WorkspaceProject {
+                name: "aaa-generic".into(),
+                path: d_generic.path().to_path_buf(),
+                stacks: Vec::new(),
+                dev_command: "npm run dev".into(),
+                build_command: "npm run build".into(),
+            },
+            WorkspaceProject {
+                name: "nuxt4-cms".into(),
+                path: d_cms.path().to_path_buf(),
+                stacks: Vec::new(),
+                dev_command: "npm run dev".into(),
+                build_command: "npm run build".into(),
+            },
+        ];
+        let mut configs = BTreeMap::new();
+        auto_assign_ports(&projects, &mut configs, 100);
+        // nuxt4-cms MUST keep its explicit dev:local port 3000!
+        assert_eq!(configs[&d_cms.path().display().to_string()].dev_port, Some(3000));
+        assert_ne!(configs[&d_generic.path().display().to_string()].dev_port, Some(3000));
     }
 
     #[test]
@@ -1011,6 +1436,7 @@ mod tests {
             started_at: "t".into(),
             finished_at: None,
             exit_code: None,
+            pid: None,
         };
         let runs = vec![
             mk(1, ProcessRunStatus::Running),

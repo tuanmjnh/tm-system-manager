@@ -1,4 +1,11 @@
-# TM-WinCare - Windows Optimization and Maintenance Toolkit v1.4.0
+﻿# TM-WinCare - Windows Optimization and Maintenance Toolkit v1.4.0
+# ==================== GOOGLE SHEETS / FORM CONFIGURATION ====================
+# Edit the URLs below when pointing this toolkit to a different Apps Script / Form / Sheet.
+$global:TM_WEB_APP_URL      = "https://script.google.com/macros/s/AKfycbwPk655NIBrsNO7oBc44Ow0KY24X1bvmxLSAKm5agKy1uG_-dzIOdN5ucEtoqzWbou95A/exec"
+$global:TM_GOOGLE_FORM_URL  = "https://docs.google.com/forms/d/e/1FAIpQLSfrIXm1b_mpo0A_L0Ns4IUOElJSeAqYcOYtMY6REThZP8phKQ/viewform"
+$global:TM_PREFILL_TEMPLATE = "https://docs.google.com/forms/d/e/1FAIpQLSfrIXm1b_mpo0A_L0Ns4IUOElJSeAqYcOYtMY6REThZP8phKQ/viewform?usp=pp_url&entry.149006453=__TEN_MAY__&entry.2097722978=__UUID__&entry.172201661=__MODEL__&entry.218557984=__SERIAL__&entry.2007771510=__WIN_VER__&entry.901102999=Da+kich+hoat&entry.1856982139=__WIN_KEY__&entry.610740607=__OFF_VER__&entry.695594658=Da+kich+hoat&entry.1357205106=__OFF_KEY__&entry.1710584041=__GHI_CHU__"
+$global:TM_GOOGLE_SHEET_URL = "https://docs.google.com/spreadsheets/d/1GsDhi-PbcJylNoSbZaXqtzF92ZCOe12LkASalCUdHQQ/edit"
+# ============================================================================
 try { & chcp.com 65001 | Out-Null } catch {}
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 [Console]::InputEncoding  = [System.Text.Encoding]::UTF8
@@ -2818,12 +2825,11 @@ function Show-TMActivationMenu {
 function Invoke-LicenseInventoryCheck {
     [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
-    # ==================== GOOGLE SHEETS / FORM CONFIGURATION ====================
-    $WEB_APP_URL      = "https://script.google.com/macros/s/AKfycbyY0fbv2IehFvC8oLCi9sFIYI_HHXNyF2WEfCBdKDOwkW-5MmjFyBacjqbHXfj4R5YI0w/exec"
-    $GOOGLE_FORM_URL  = "https://docs.google.com/forms/d/e/1FAIpQLSfrIXm1b_mpo0A_L0Ns4IUOElJSeAqYcOYtMY6REThZP8phKQ/viewform"
-    $PREFILL_TEMPLATE = "https://docs.google.com/forms/d/e/1FAIpQLSfrIXm1b_mpo0A_L0Ns4IUOElJSeAqYcOYtMY6REThZP8phKQ/viewform?usp=pp_url&entry.149006453=__TEN_MAY__&entry.2097722978=__UUID__&entry.172201661=__MODEL__&entry.218557984=__SERIAL__&entry.2007771510=__WIN_VER__&entry.901102999=Da+kich+hoat&entry.1856982139=__WIN_KEY__&entry.610740607=__OFF_VER__&entry.695594658=Da+kich+hoat&entry.1357205106=__OFF_KEY__&entry.1710584041=__GHI_CHU__"
-    $GOOGLE_SHEET_URL = "https://docs.google.com/spreadsheets/d/1GsDhi-PbcJylNoSbZaXqtzF92ZCOe12LkASalCUdHQQ/edit"
-    # ============================================================================
+    # Uses top-of-file configuration ($global:TM_*); override here only if needed.
+    $WEB_APP_URL      = $global:TM_WEB_APP_URL
+    $GOOGLE_FORM_URL  = $global:TM_GOOGLE_FORM_URL
+    $PREFILL_TEMPLATE = $global:TM_PREFILL_TEMPLATE
+    $GOOGLE_SHEET_URL = $global:TM_GOOGLE_SHEET_URL
 
     function Format-ValueLocal($Value) {
         if ($null -eq $Value -or [string]::IsNullOrWhiteSpace([string]$Value)) { return 'not available' }

@@ -118,11 +118,13 @@ pub fn validate_webhook_url(url: &str) -> Result<String, String> {
 
 /// Builds a schema v2 masked inventory payload aligned with `apps-script/Windows&OfficeLicenseManagement.js`.
 /// Strictly omits plaintext product keys (`includeFullKeys: false`).
+/// `secret_pin` is sent in-memory only and never persisted to disk.
 pub fn build_masked_inventory_payload(
     snapshot: &LicenseSnapshot,
     hostname: &str,
     request_id: &str,
     scan_id: &str,
+    secret_pin: &str,
 ) -> serde_json::Value {
     let safe_host = if hostname.trim().is_empty() {
         "UNKNOWN-HOST"
@@ -150,6 +152,7 @@ pub fn build_masked_inventory_payload(
     serde_json::json!({
         "schemaVersion": 2,
         "requestId": request_id,
+        "secretPin": secret_pin,
         "clientVersion": format!("tm-system-manager/{}", env!("CARGO_PKG_VERSION")),
         "device": {
             "deviceId": device_id,
@@ -195,7 +198,7 @@ pub fn sync_masked_inventory(webhook_url: &str, payload: &serde_json::Value) -> 
         .map_err(|e| format!("Failed to encode payload: {e}"))?;
     let resp = ureq::post(&url)
         .timeout(Duration::from_secs(15))
-        .set("Content-Type", "application/json")
+        .set("Content-Type", "text/plain; charset=utf-8")
         .send_string(&body_json)
         .map_err(|e| format!("Sync failed: {e}"))?;
     let status = resp.status();
@@ -437,8 +440,9 @@ mod tests {
             activation_source: "test",
             guidance: &LEGITIMATE_GUIDANCE,
         };
-        let payload = build_masked_inventory_payload(&snap, "WS-01", "req-1", "scan-1");
+        let payload = build_masked_inventory_payload(&snap, "WS-01", "req-1", "scan-1", "test-pin");
         assert_eq!(payload["schemaVersion"], 2);
+        assert_eq!(payload["secretPin"], "test-pin");
         assert_eq!(payload["options"]["includeFullKeys"], false);
         assert_eq!(payload["device"]["computerName"], "WS-01");
         assert_eq!(payload["device"]["deviceId"], "tm-sys-uuid-1234");
