@@ -6,6 +6,7 @@
 pub mod app_manager;
 pub mod data_manager;
 pub mod license_center;
+pub mod telegram_drive;
 pub mod windows_care;
 pub mod ytdlp;
 
@@ -16,6 +17,7 @@ pub enum ModuleId {
     DataManager,
     WindowsCare,
     LicenseCenter,
+    TelegramDrive,
     Downloads,
     YtDlp,
     Updates,
@@ -51,7 +53,7 @@ pub struct ModuleMeta {
     pub health: ModuleHealth,
 }
 
-pub const REGISTERED_MODULES: [ModuleMeta; 11] = [
+pub const REGISTERED_MODULES: [ModuleMeta; 12] = [
     ModuleMeta {
         id: ModuleId::Overview,
         key: "overview",
@@ -83,6 +85,16 @@ pub const REGISTERED_MODULES: [ModuleMeta; 11] = [
         health: ModuleHealth::Ready,
     },
     ModuleMeta {
+        id: ModuleId::LicenseCenter,
+        key: "license-center",
+        nav_i18n_key: "nav.license_center",
+        description_i18n_key: "module.license_center.desc",
+        category: ModuleCategory::Primary,
+        origin: "license-inventory",
+        default_enabled: true,
+        health: ModuleHealth::Ready,
+    },
+    ModuleMeta {
         id: ModuleId::WindowsCare,
         key: "windows-care",
         nav_i18n_key: "nav.windows_care",
@@ -93,12 +105,12 @@ pub const REGISTERED_MODULES: [ModuleMeta; 11] = [
         health: ModuleHealth::Ready,
     },
     ModuleMeta {
-        id: ModuleId::LicenseCenter,
-        key: "license-center",
-        nav_i18n_key: "nav.license_center",
-        description_i18n_key: "module.license_center.desc",
+        id: ModuleId::TelegramDrive,
+        key: "telegram-drive",
+        nav_i18n_key: "nav.telegram_drive",
+        description_i18n_key: "module.telegram_drive.desc",
         category: ModuleCategory::Primary,
-        origin: "license-inventory",
+        origin: "telegram-drive",
         default_enabled: true,
         health: ModuleHealth::Ready,
     },

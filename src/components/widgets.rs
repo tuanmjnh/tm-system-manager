@@ -13,9 +13,10 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tag::Tag;
-use gpui_kit::component::{Sizable as _, Size};
+use gpui_kit::component::{Disableable as _, Sizable as _, Size};
 
 use super::icons::Icon;
+use super::spinner::spinner;
 use super::theme::Theme;
 
 pub fn format_bytes(bytes: u64) -> String {
@@ -478,6 +479,101 @@ pub fn danger_button_with_icon(
         .label(label)
 }
 
+/// Primary button that swaps its label, shows a spinner, and disables clicks while `busy`.
+/// Use this (tier 1) for normal async actions instead of blocking the whole window.
+pub fn loading_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    loading_label: impl Into<SharedString>,
+    busy: bool,
+    _theme: &Theme,
+) -> Button {
+    let text: SharedString = if busy {
+        loading_label.into()
+    } else {
+        label.into()
+    };
+    Button::new(id)
+        .primary()
+        .label(text)
+        .loading(busy)
+        .disabled(busy)
+}
+
+/// Secondary button that swaps its label, shows a spinner, and disables clicks while `busy`.
+pub fn secondary_loading_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    loading_label: impl Into<SharedString>,
+    busy: bool,
+    _theme: &Theme,
+) -> Button {
+    let text: SharedString = if busy {
+        loading_label.into()
+    } else {
+        label.into()
+    };
+    Button::new(id)
+        .secondary()
+        .label(text)
+        .loading(busy)
+        .disabled(busy)
+}
+
+/// Scoped translucent overlay (tier 2) that blocks interaction only inside its
+/// parent `relative()` container (card, tab panel, or modal) — never the whole app.
+pub fn scoped_loading_overlay(
+    label: impl Into<SharedString>,
+    theme: &Theme,
+) -> impl IntoElement {
+    let label: SharedString = label.into();
+    div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(8.))
+        .rounded(theme.r(12.))
+        .bg(theme.surface.opacity(0.78))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
+        .on_mouse_down(MouseButton::Right, |_, _, cx| {
+            cx.stop_propagation();
+        })
+        .child(spinner(theme.accent))
+        .child(
+            div()
+                .text_size(px(12.))
+                .text_color(theme.text)
+                .child(label),
+        )
+}
+
+/// Compact inline pill with a spinner for showing live background work in the status bar.
+pub fn activity_pill(label: impl Into<SharedString>, theme: &Theme) -> impl IntoElement {
+    let label: SharedString = label.into();
+    div()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .px(px(8.))
+        .py(px(2.))
+        .rounded_full()
+        .bg(theme.accent.opacity(0.14))
+        .border_1()
+        .border_color(theme.accent.opacity(0.32))
+        .child(spinner(theme.accent))
+        .child(
+            div()
+                .text_size(px(10.))
+                .text_color(theme.text)
+                .child(label),
+        )
+}
+
 /// Square icon-only button (32x32) with tooltip and accessible label.
 pub fn icon_button(
     id: impl Into<ElementId>,
@@ -489,6 +585,24 @@ pub fn icon_button(
     Button::new(id)
         .ghost()
         .icon(icon_value.name())
+        .accessibility_label(label.clone())
+        .tooltip(label)
+}
+
+/// Icon-only button that swaps to a spinner and disables clicks while `busy`.
+pub fn loading_icon_button(
+    id: impl Into<ElementId>,
+    icon_value: Icon,
+    label: impl Into<SharedString>,
+    busy: bool,
+    _theme: &Theme,
+) -> Button {
+    let label: SharedString = label.into();
+    Button::new(id)
+        .ghost()
+        .icon(icon_value.name())
+        .loading(busy)
+        .disabled(busy)
         .accessibility_label(label.clone())
         .tooltip(label)
 }

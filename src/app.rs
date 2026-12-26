@@ -123,8 +123,9 @@ const NAV_GROUPS: [NavGroup; 4] = [
         items: &[
             NavTarget::Screen(Screen::AppManager),
             NavTarget::Screen(Screen::DataManager),
-            NavTarget::Screen(Screen::WindowsCare),
             NavTarget::Screen(Screen::LicenseCenter),
+            NavTarget::Screen(Screen::WindowsCare),
+            NavTarget::Screen(Screen::TelegramDrive),
         ],
     },
     NavGroup {
@@ -150,6 +151,7 @@ enum Screen {
     DataManager,
     WindowsCare,
     LicenseCenter,
+    TelegramDrive,
     YtDlp,
     Updates,
     Resources,
@@ -159,12 +161,13 @@ enum Screen {
 }
 
 impl Screen {
-    const ALL: [Screen; 10] = [
+    const ALL: [Screen; 11] = [
         Screen::Overview,
         Screen::AppManager,
         Screen::DataManager,
         Screen::WindowsCare,
         Screen::LicenseCenter,
+        Screen::TelegramDrive,
         Screen::YtDlp,
         Screen::Updates,
         Screen::Resources,
@@ -180,6 +183,7 @@ impl Screen {
             Screen::DataManager => ModuleId::DataManager,
             Screen::WindowsCare => ModuleId::WindowsCare,
             Screen::LicenseCenter => ModuleId::LicenseCenter,
+            Screen::TelegramDrive => ModuleId::TelegramDrive,
             Screen::YtDlp => ModuleId::YtDlp,
             Screen::Updates => ModuleId::Updates,
             Screen::Resources => ModuleId::Resources,
@@ -225,6 +229,8 @@ enum DialogKind {
         as_admin: bool,
     },
     ConfirmMongoRestoreAtlas,
+    ConfirmMongoRestoreLocal,
+    ConfirmMongoSyncA2L,
     ConfirmRemoveDbProfile,
     ConfirmRemoveMongoProject,
     StopAllAppProcesses,
@@ -233,6 +239,33 @@ enum DialogKind {
         id: &'static str,
     },
     CleanWindowsSafe,
+    CleanWindowsSelected,
+    RunWindowsRepair {
+        id: &'static str,
+    },
+    ChangeWindowsService {
+        name: &'static str,
+        start_type: &'static str,
+    },
+    RunWindowsTweak {
+        id: &'static str,
+        revert: bool,
+    },
+    RunWindowsTweakPreset {
+        preset: crate::modules::windows_care::TweakPreset,
+    },
+    ApplyWindowsServicePreset {
+        recommended: bool,
+    },
+    RunSelectedWindowsTweaks {
+        revert: bool,
+    },
+    CreateRestorePoint,
+    InstallSelectedWinget,
+    RemoveWindowsStartup,
+    DeleteTelegramFile {
+        message_id: i32,
+    },
     ClearNotifications,
     AccountLogout,
     Demo,
@@ -282,6 +315,7 @@ enum SlideoverKind {
     AppManagerHistory,
     DataManagerConfig,
     WindowsCareConfig,
+    WindowsCareHistory,
     LicenseCenterConfig,
 }
 
@@ -326,6 +360,8 @@ pub struct AppView {
     dm_restore_target: Option<(crate::modules::data_manager::MongoProjectPair, &'static str)>,
     dm_restore_source: &'static str,
     dm_pending_atlas_restore: Option<(crate::modules::data_manager::MongoProjectPair, std::path::PathBuf)>,
+    dm_pending_local_restore: Option<(crate::modules::data_manager::MongoProjectPair, std::path::PathBuf)>,
+    dm_pending_sync_a2l: Option<(crate::modules::data_manager::MongoProjectPair, std::path::PathBuf)>,
     dm_pending_delete_profile: Option<String>,
     dm_pending_delete_mongo: Option<String>,
     dm_edit_profile_id: Option<String>,
@@ -350,6 +386,30 @@ pub struct AppView {
     win_care_clean_busy: bool,
     wc_open_menu: Option<&'static str>,
     wc_menu_pos: Option<Point<Pixels>>,
+    wc_tab: crate::modules::windows_care::WindowsCareTab,
+    wc_cleanup_group: Option<crate::modules::windows_care::CleanupGroup>,
+    wc_selected_cleanup: std::collections::HashSet<&'static str>,
+    wc_security: Option<crate::modules::windows_care::SecurityAuditReport>,
+    wc_security_busy: bool,
+    wc_repair_busy: Option<&'static str>,
+    wc_repair_last_log: Option<(String, std::path::PathBuf)>,
+    wc_services: Vec<crate::modules::windows_care::ServiceStatusRow>,
+    wc_services_busy: bool,
+    wc_tweak_busy: Option<&'static str>,
+    wc_tweak_states: std::collections::HashMap<&'static str, bool>,
+    wc_tweak_states_busy: bool,
+    wc_pagefile: Option<Vec<crate::modules::windows_care::PagefileInfo>>,
+    wc_pagefile_busy: bool,
+    wc_history: Vec<crate::modules::windows_care::WcActionLog>,
+    wc_selected_tweaks: std::collections::HashSet<&'static str>,
+    wc_selected_winget: std::collections::HashSet<&'static str>,
+    wc_restore_point_busy: bool,
+    wc_winget_busy: bool,
+    wc_startup: Vec<crate::modules::windows_care::StartupEntry>,
+    wc_startup_busy: bool,
+    wc_pending_startup_toggle: Option<(String, String, bool)>,
+    wc_suspicious: Option<Vec<crate::modules::windows_care::SuspiciousItem>>,
+    wc_suspicious_busy: bool,
     quick_launch_as_admin: bool,
     license_center: crate::modules::license_center::LicenseSnapshot,
     license_refresh_busy: bool,
@@ -360,6 +420,20 @@ pub struct AppView {
     license_pin_input: Entity<TextInput>,
     license_sync_busy: bool,
     license_sync_status: Option<String>,
+    td_config: crate::modules::telegram_drive::TelegramDriveConfig,
+    td_snapshot: crate::modules::telegram_drive::TdSnapshot,
+    td_worker: Option<crate::modules::telegram_drive::TdWorkerHandle>,
+    td_api_id_input: Entity<TextInput>,
+    td_api_hash_input: Entity<TextInput>,
+    td_phone_input: Entity<TextInput>,
+    td_code_input: Entity<TextInput>,
+    td_password_input: Entity<TextInput>,
+    td_search_input: Entity<TextInput>,
+    td_new_folder_input: Entity<TextInput>,
+    td_transfer_status: Option<String>,
+    td_open_menu: Option<i32>,
+    td_menu_pos: Option<Point<Pixels>>,
+    td_busy: bool,
     paths: Option<AppPaths>,
     settings: Settings,
     detected_shells: Vec<crate::services::shell::ShellProfile>,
@@ -654,6 +728,35 @@ impl AppView {
             input.set_masked(true, cx);
             input
         });
+        let td_config = crate::modules::telegram_drive::TelegramDriveConfig::load_or_default(
+            paths.as_ref().map(|p| p.data.as_path()),
+        );
+        let td_snapshot = crate::modules::telegram_drive::TdSnapshot::default();
+        let td_api_id_input = cx.new(|cx| TextInput::new("API ID (từ my.telegram.org)", theme, cx));
+        td_api_id_input.update(cx, |input, cx| {
+            input.set_content(&td_config.api_id, window, cx);
+        });
+        let td_api_hash_input = cx.new(|cx| {
+            let mut input = TextInput::new("API Hash (lưu trong Windows Credential Manager)", theme, cx);
+            input.set_masked(true, cx);
+            input
+        });
+        let td_phone_input = cx.new(|cx| TextInput::new("Số điện thoại (+84...)", theme, cx));
+        td_phone_input.update(cx, |input, cx| {
+            input.set_content(&td_config.phone, window, cx);
+        });
+        let td_code_input = cx.new(|cx| TextInput::new("Mã OTP Telegram", theme, cx));
+        let td_password_input = cx.new(|cx| {
+            let mut input = TextInput::new("Mật khẩu 2FA (nếu có)", theme, cx);
+            input.set_masked(true, cx);
+            input
+        });
+        let td_search_input = cx.new(|cx| {
+            TextInput::new("Lọc nhanh tên tệp trong thư mục...", theme, cx)
+        });
+        let td_new_folder_input = cx.new(|cx| {
+            TextInput::new("Tên folder (channel riêng tư) mới...", theme, cx)
+        });
 
         let dm_name_input = cx.new(|cx| {
             TextInput::new(
@@ -772,6 +875,8 @@ impl AppView {
             dm_restore_target: None,
             dm_restore_source: "Atlas",
             dm_pending_atlas_restore: None,
+            dm_pending_local_restore: None,
+            dm_pending_sync_a2l: None,
             dm_pending_delete_profile: None,
             dm_pending_delete_mongo: None,
             dm_edit_profile_id: None,
@@ -796,6 +901,30 @@ impl AppView {
             win_care_clean_busy: false,
             wc_open_menu: None,
             wc_menu_pos: None,
+            wc_tab: crate::modules::windows_care::WindowsCareTab::Cleanup,
+            wc_cleanup_group: None,
+            wc_selected_cleanup: std::collections::HashSet::new(),
+            wc_security: None,
+            wc_security_busy: false,
+            wc_repair_busy: None,
+            wc_repair_last_log: None,
+            wc_services: Vec::new(),
+            wc_services_busy: false,
+            wc_tweak_busy: None,
+            wc_tweak_states: std::collections::HashMap::new(),
+            wc_tweak_states_busy: false,
+            wc_pagefile: None,
+            wc_pagefile_busy: false,
+            wc_history: Vec::new(),
+            wc_selected_tweaks: std::collections::HashSet::new(),
+            wc_selected_winget: std::collections::HashSet::new(),
+            wc_restore_point_busy: false,
+            wc_winget_busy: false,
+            wc_startup: Vec::new(),
+            wc_startup_busy: false,
+            wc_pending_startup_toggle: None,
+            wc_suspicious: None,
+            wc_suspicious_busy: false,
             quick_launch_as_admin: settings.quick_launch_as_admin,
             license_center: crate::modules::license_center::LicenseSnapshot::default(),
             license_refresh_busy: false,
@@ -806,6 +935,20 @@ impl AppView {
             license_pin_input,
             license_sync_busy: false,
             license_sync_status: None,
+            td_config,
+            td_snapshot,
+            td_worker: None,
+            td_api_id_input,
+            td_api_hash_input,
+            td_phone_input,
+            td_code_input,
+            td_password_input,
+            td_search_input,
+            td_new_folder_input,
+            td_transfer_status: None,
+            td_open_menu: None,
+            td_menu_pos: None,
+            td_busy: false,
             paths,
             settings: settings.clone(),
             detected_shells: Vec::new(),
@@ -1120,6 +1263,59 @@ impl AppView {
         let _ = self.tasks.drain_events();
         self.downloads.tick();
         self.updates.tick();
+        if let Some(worker) = &self.td_worker {
+            let mut events = Vec::new();
+            while let Ok(ev) = worker.rx.try_recv() {
+                events.push(ev);
+            }
+            for ev in events {
+                match ev {
+                    crate::modules::telegram_drive::TdEvent::AuthChanged(st) => {
+                        self.td_busy = false;
+                        self.td_snapshot.last_error = None;
+                        let signed_in = matches!(
+                            st,
+                            crate::modules::telegram_drive::TdAuthState::SignedIn { .. }
+                        );
+                        self.td_snapshot.auth_state = st;
+                        if signed_in {
+                            let _ = worker.send(crate::modules::telegram_drive::TdCmd::LoadFolders);
+                        } else {
+                            self.td_snapshot.folders.clear();
+                            self.td_snapshot.files.clear();
+                            self.td_snapshot.selected_folder_id = None;
+                        }
+                    }
+                    crate::modules::telegram_drive::TdEvent::FoldersLoaded(folders) => {
+                        self.td_busy = false;
+                        self.td_snapshot.folders = folders;
+                        if self.td_snapshot.selected_folder_id.is_none() {
+                            self.td_snapshot.selected_folder_id = Some(0);
+                            let _ = worker.send(crate::modules::telegram_drive::TdCmd::LoadFiles {
+                                folder_id: Some(0),
+                                limit: 50,
+                            });
+                        }
+                    }
+                    crate::modules::telegram_drive::TdEvent::FilesLoaded { folder_id, files } => {
+                        self.td_busy = false;
+                        self.td_snapshot.selected_folder_id = folder_id;
+                        self.td_snapshot.files = files;
+                    }
+                    crate::modules::telegram_drive::TdEvent::TransferStatus(status) => {
+                        self.td_transfer_status = status;
+                    }
+                    crate::modules::telegram_drive::TdEvent::Error(err) => {
+                        self.td_busy = false;
+                        self.td_snapshot.last_error = Some(err);
+                    }
+                    crate::modules::telegram_drive::TdEvent::Info(msg) => {
+                        self.td_busy = false;
+                        self.td_snapshot.last_error = Some(msg);
+                    }
+                }
+            }
+        }
         let check_results: Vec<_> = if let Some(rx) = &self.update_check_rx {
             let mut out = Vec::new();
             while let Ok(result) = rx.try_recv() {
@@ -1413,6 +1609,9 @@ impl AppView {
         } else if self.lic_open_menu.is_some() {
             self.lic_open_menu = None;
             self.lic_menu_pos = None;
+        } else if self.td_open_menu.is_some() {
+            self.td_open_menu = None;
+            self.td_menu_pos = None;
         } else if self.dm_restore_target.is_some() {
             self.dm_restore_target = None;
         } else if self.dm_add_modal_open {
@@ -2079,6 +2278,124 @@ impl AppView {
                     }
                 }
             }
+            DialogKind::ConfirmMongoRestoreLocal => {
+                self.dialog = None;
+                if let Some((mp, backup_folder)) = self.dm_pending_local_restore.take() {
+                    if let Some(bin) = self.dm_mongo_tools.mongorestore.clone() {
+                        let id = mp.id.clone();
+                        let pname = mp.project_name.clone();
+                        let uri = mp.local_uri.clone();
+                        let db = mp.local_db.clone();
+                        let log_path = crate::modules::data_manager::mongo_log_path(
+                            self.paths.as_ref().map(|p| p.data.as_path()),
+                            &pname,
+                            "restore-local",
+                        );
+                        self.dm_mongo_busy = Some(id);
+                        self.dm_mongo_last_log =
+                            Some((format!("{pname} Restore Local"), log_path.clone()));
+                        cx.notify();
+                        cx.spawn(async move |this, cx| {
+                            let res = cx
+                                .background_executor()
+                                .spawn(async move {
+                                    crate::modules::data_manager::run_mongorestore_hidden(
+                                        &bin,
+                                        &uri,
+                                        &db,
+                                        &backup_folder,
+                                        &log_path,
+                                    )
+                                })
+                                .await;
+                            let _ = this.update(cx, |view, cx| {
+                                view.dm_mongo_busy = None;
+                                match res {
+                                    Ok(()) => view.showcase_toast(
+                                        ToastKind::Success,
+                                        crate::i18n::t(
+                                            view.settings.language,
+                                            "data_mgr.mongo_restore_ok",
+                                        ),
+                                        cx,
+                                    ),
+                                    Err(err) => view.showcase_toast(ToastKind::Danger, err, cx),
+                                }
+                                cx.notify();
+                            });
+                        })
+                        .detach();
+                    }
+                }
+            }
+            DialogKind::ConfirmMongoSyncA2L => {
+                self.dialog = None;
+                if let Some((mp, backup_root)) = self.dm_pending_sync_a2l.take() {
+                    let (Some(dbin), Some(rbin)) = (
+                        self.dm_mongo_tools.mongodump.clone(),
+                        self.dm_mongo_tools.mongorestore.clone(),
+                    ) else {
+                        self.showcase_toast(
+                            ToastKind::Danger,
+                            crate::i18n::t(self.settings.language, "data_mgr.mongo_tools_missing"),
+                            cx,
+                        );
+                        cx.notify();
+                        return;
+                    };
+                    if self.dm_mongo_busy.is_some() {
+                        cx.notify();
+                        return;
+                    }
+                    let id = mp.id.clone();
+                    let pname = mp.project_name.clone();
+                    let a_uri = mp.atlas_uri.clone();
+                    let a_db = mp.atlas_db.clone();
+                    let l_uri = mp.local_uri.clone();
+                    let l_db = mp.local_db.clone();
+                    let out_dir = crate::modules::data_manager::mongo_backup_dir(
+                        &backup_root,
+                        &pname,
+                        "Atlas",
+                    )
+                    .join(crate::modules::data_manager::backup_timestamp_folder());
+                    let log_path = crate::modules::data_manager::mongo_log_path(
+                        self.paths.as_ref().map(|p| p.data.as_path()),
+                        &pname,
+                        "sync",
+                    );
+                    self.dm_mongo_busy = Some(id);
+                    self.dm_mongo_last_log = Some((format!("{pname} Sync"), log_path.clone()));
+                    cx.notify();
+                    cx.spawn(async move |this, cx| {
+                        let res = cx
+                            .background_executor()
+                            .spawn(async move {
+                                crate::modules::data_manager::run_mongodump_hidden(
+                                    &dbin, &a_uri, &a_db, &out_dir, &log_path,
+                                )?;
+                                let db_folder = out_dir.join(&a_db);
+                                crate::modules::data_manager::run_mongorestore_hidden(
+                                    &rbin, &l_uri, &l_db, &db_folder, &log_path,
+                                )
+                            })
+                            .await;
+                        let _ = this.update(cx, |view, cx| {
+                            view.dm_mongo_busy = None;
+                            match res {
+                                Ok(()) => view.showcase_toast(
+                                    ToastKind::Success,
+                                    crate::i18n::t(view.settings.language, "data_mgr.mongo_sync_ok"),
+                                    cx,
+                                ),
+                                Err(err) => view.showcase_toast(ToastKind::Danger, err, cx),
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                }
+            }
             DialogKind::ConfirmRemoveDbProfile => {
                 self.dialog = None;
                 if let Some(id) = self.dm_pending_delete_profile.take() {
@@ -2290,6 +2607,507 @@ impl AppView {
                 })
                 .detach();
             }
+            DialogKind::CleanWindowsSelected => {
+                self.dialog = None;
+                if self.win_care_clean_busy {
+                    return;
+                }
+                let targets: Vec<(&'static str, Option<std::path::PathBuf>)> = self
+                    .windows_care
+                    .cleanup_preview
+                    .iter()
+                    .filter(|r| self.wc_selected_cleanup.contains(r.spec.id))
+                    .map(|r| (r.spec.id, r.resolved_path.clone()))
+                    .collect();
+                if targets.is_empty() {
+                    self.showcase_toast(ToastKind::Info, "Chưa chọn mục nào để dọn.", cx);
+                    return;
+                }
+                self.win_care_clean_busy = true;
+                cx.notify();
+                cx.spawn(async move |this, cx| {
+                    let (total, errors, snap) = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let mut total = crate::modules::windows_care::CleanResult::default();
+                            let mut errors = 0usize;
+                            for (id, path) in targets {
+                                match crate::modules::windows_care::clean_target(
+                                    id,
+                                    path.as_deref(),
+                                ) {
+                                    Ok(r) => {
+                                        total.removed += r.removed;
+                                        total.freed_bytes =
+                                            total.freed_bytes.saturating_add(r.freed_bytes);
+                                        total.skipped += r.skipped;
+                                    }
+                                    Err(_) => errors += 1,
+                                }
+                            }
+                            let s = crate::modules::windows_care::WindowsCareSnapshot::load_native();
+                            (total, errors, s)
+                        })
+                        .await;
+                    let _ = this.update(cx, |view, cx| {
+                        view.windows_care = snap;
+                        view.win_care_clean_busy = false;
+                        view.wc_selected_cleanup.clear();
+                        let freed =
+                            crate::modules::windows_care::format_bytes(total.freed_bytes, false);
+                        let msg = if errors > 0 || total.skipped > 0 {
+                            format!(
+                                "Đã dọn mục đã chọn: giải phóng {freed} (bỏ qua {}, lỗi {}).",
+                                total.skipped, errors
+                            )
+                        } else {
+                            format!("Đã dọn mục đã chọn: giải phóng {freed}.")
+                        };
+                        view.showcase_toast(ToastKind::Success, msg, cx);
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            DialogKind::RunWindowsRepair { id } => {
+                self.dialog = None;
+                if self.wc_repair_busy.is_some() {
+                    return;
+                }
+                let log_path = crate::modules::windows_care::repair_log_path(
+                    self.paths.as_ref().map(|p| p.data.as_path()),
+                    id,
+                );
+                let title = crate::modules::windows_care::REPAIR_CATALOG
+                    .iter()
+                    .find(|x| x.id == id)
+                    .map(|x| x.title)
+                    .unwrap_or(id);
+                self.wc_repair_busy = Some(id);
+                self.wc_repair_last_log = Some((title.to_string(), log_path.clone()));
+                cx.notify();
+                cx.spawn(async move |this, cx| {
+                    let res = cx
+                        .background_executor()
+                        .spawn(async move {
+                            crate::modules::windows_care::run_repair_action(id, &log_path)
+                        })
+                        .await;
+                    let _ = this.update(cx, |view, cx| {
+                        view.wc_repair_busy = None;
+                        match res {
+                            Ok(()) => view.showcase_toast(
+                                ToastKind::Success,
+                                format!("Đã chạy xong: {title}."),
+                                cx,
+                            ),
+                            Err(err) => view.showcase_toast(ToastKind::Danger, err, cx),
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            DialogKind::ChangeWindowsService { name, start_type } => {
+                self.dialog = None;
+                if self.wc_services_busy {
+                    return;
+                }
+                self.wc_services_busy = true;
+                cx.notify();
+                cx.spawn(async move |this, cx| {
+                    let (res, list) = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let r = crate::modules::windows_care::set_service_start_type(
+                                name, start_type,
+                            );
+                            let l = crate::modules::windows_care::load_services_status();
+                            (r, l)
+                        })
+                        .await;
+                    let _ = this.update(cx, |view, cx| {
+                        view.wc_services_busy = false;
+                        view.wc_services = list;
+                        match res {
+                            Ok(()) => view.showcase_toast(
+                                ToastKind::Success,
+                                format!("Đã chuyển {name} → {start_type}."),
+                                cx,
+                            ),
+                            Err(err) => view.showcase_toast(ToastKind::Danger, err, cx),
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            DialogKind::RunWindowsTweak { id, revert } => {
+                self.dialog = None;
+                let Some(spec) = crate::modules::windows_care::TWEAK_CATALOG
+                    .iter()
+                    .find(|x| x.id == id)
+                else {
+                    return;
+                };
+                if self.wc_tweak_busy.is_some() {
+                    return;
+                }
+                let cmd = if revert {
+                    spec.revert_cmd
+                } else {
+                    spec.apply_cmd
+                };
+                let title = spec.title;
+                self.wc_tweak_busy = Some(id);
+                cx.notify();
+                cx.spawn(async move |this, cx| {
+                    let res = cx
+                        .background_executor()
+                        .spawn(async move { crate::modules::windows_care::run_tweak_cmd(cmd) })
+                        .await;
+                    let _ = this.update(cx, |view, cx| {
+                        view.wc_tweak_busy = None;
+                        match res {
+                            Ok(()) => view.showcase_toast(
+                                ToastKind::Success,
+                                format!(
+                                    "Đã {}: {title}.",
+                                    if revert { "hoàn tác" } else { "áp dụng" }
+                                ),
+                                cx,
+                            ),
+                            Err(err) => view.showcase_toast(ToastKind::Danger, err, cx),
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            DialogKind::RunWindowsTweakPreset { preset } => {
+                self.dialog = None;
+                if self.wc_tweak_busy.is_some() {
+                    return;
+                }
+                let cmds = preset.commands();
+                let label = preset.label();
+                let data_dir = self.paths.as_ref().map(|p| p.data.clone());
+                self.wc_tweak_busy = Some("PRESET");
+                cx.notify();
+                cx.spawn(async move |this, cx| {
+                    let (ok, fail, logs, states) = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let mut ok = 0usize;
+                            let mut fail = 0usize;
+                            let mut logs = Vec::new();
+                            let ts = crate::modules::license_center::utc_now_iso8601();
+                            for (title, cmd) in cmds {
+                                let entry = match crate::modules::windows_care::run_tweak_cmd(cmd) {
+                                    Ok(()) => {
+                                        ok += 1;
+                                        crate::modules::windows_care::WcActionLog {
+                                            timestamp: ts.clone(),
+                                            title: format!("[{label}] {title}"),
+                                            ok: true,
+                                            detail: "Thành công".to_string(),
+                                        }
+                                    }
+                                    Err(err) => {
+                                        fail += 1;
+                                        crate::modules::windows_care::WcActionLog {
+                                            timestamp: ts.clone(),
+                                            title: format!("[{label}] {title}"),
+                                            ok: false,
+                                            detail: err,
+                                        }
+                                    }
+                                };
+                                crate::modules::windows_care::append_wc_history_log(
+                                    data_dir.as_deref(),
+                                    &entry,
+                                );
+                                logs.push(entry);
+                            }
+                            let states = crate::modules::windows_care::load_tweak_states();
+                            (ok, fail, logs, states)
+                        })
+                        .await;
+                    let _ = this.update(cx, |view, cx| {
+                        view.wc_tweak_busy = None;
+                        view.wc_tweak_states = states;
+                        for entry in logs {
+                            view.wc_history.insert(0, entry);
+                        }
+                        view.wc_history.truncate(60);
+                        let kind = if fail == 0 {
+                            ToastKind::Success
+                        } else {
+                            ToastKind::Warning
+                        };
+                        let msg = if fail == 0 {
+                            format!("Profile '{label}': thành công {ok}.")
+                        } else {
+                            format!("Profile '{label}': thành công {ok}, lỗi {fail}. Xem mục Lịch sử & lỗi bên dưới.")
+                        };
+                        view.showcase_toast(kind, msg, cx);
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            DialogKind::ApplyWindowsServicePreset { recommended } => {
+                self.dialog = None;
+                if self.wc_services_busy {
+                    return;
+                }
+                self.wc_services_busy = true;
+                cx.notify();
+                cx.spawn(async move |this, cx| {
+                    let (ok, fail, list) = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let mut ok = 0usize;
+                            let mut fail = 0usize;
+                            for s in crate::modules::windows_care::MANAGED_SERVICES {
+                                let target = if recommended {
+                                    s.recommended_start
+                                } else {
+                                    s.default_start
+                                };
+                                match crate::modules::windows_care::set_service_start_type(
+                                    s.name, target,
+                                ) {
+                                    Ok(()) => ok += 1,
+                                    Err(_) => fail += 1,
+                                }
+                            }
+                            let l = crate::modules::windows_care::load_services_status();
+                            (ok, fail, l)
+                        })
+                        .await;
+                    let _ = this.update(cx, |view, cx| {
+                        view.wc_services_busy = false;
+                        view.wc_services = list;
+                        let kind = if fail == 0 {
+                            ToastKind::Success
+                        } else {
+                            ToastKind::Warning
+                        };
+                        view.showcase_toast(
+                            kind,
+                            format!(
+                                "Dịch vụ ({}): thành công {ok}, lỗi {fail}.",
+                                if recommended { "Đề xuất" } else { "Mặc định" }
+                            ),
+                            cx,
+                        );
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            DialogKind::RunSelectedWindowsTweaks { revert } => {
+                self.dialog = None;
+                if self.wc_tweak_busy.is_some() {
+                    return;
+                }
+                let cmds: Vec<(&'static str, &'static str)> = crate::modules::windows_care::TWEAK_CATALOG
+                    .iter()
+                    .filter(|t| self.wc_selected_tweaks.contains(t.id))
+                    .map(|t| (t.title, if revert { t.revert_cmd } else { t.apply_cmd }))
+                    .collect();
+                if cmds.is_empty() {
+                    self.showcase_toast(ToastKind::Info, "Chưa tích chọn tweak nào.", cx);
+                    return;
+                }
+                let data_dir = self.paths.as_ref().map(|p| p.data.clone());
+                self.wc_tweak_busy = Some("BATCH");
+                cx.notify();
+                cx.spawn(async move |this, cx| {
+                    let (ok, fail, logs, states) = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let mut ok = 0usize;
+                            let mut fail = 0usize;
+                            let mut logs = Vec::new();
+                            let ts = crate::modules::license_center::utc_now_iso8601();
+                            for (title, cmd) in cmds {
+                                let entry = match crate::modules::windows_care::run_tweak_cmd(cmd) {
+                                    Ok(()) => {
+                                        ok += 1;
+                                        crate::modules::windows_care::WcActionLog {
+                                            timestamp: ts.clone(),
+                                            title: title.to_string(),
+                                            ok: true,
+                                            detail: if revert { "Đã hoàn tác" } else { "Đã áp dụng" }.to_string(),
+                                        }
+                                    }
+                                    Err(err) => {
+                                        fail += 1;
+                                        crate::modules::windows_care::WcActionLog {
+                                            timestamp: ts.clone(),
+                                            title: title.to_string(),
+                                            ok: false,
+                                            detail: err,
+                                        }
+                                    }
+                                };
+                                crate::modules::windows_care::append_wc_history_log(
+                                    data_dir.as_deref(),
+                                    &entry,
+                                );
+                                logs.push(entry);
+                            }
+                            let states = crate::modules::windows_care::load_tweak_states();
+                            (ok, fail, logs, states)
+                        })
+                        .await;
+                    let _ = this.update(cx, |view, cx| {
+                        view.wc_tweak_busy = None;
+                        view.wc_tweak_states = states;
+                        view.wc_selected_tweaks.clear();
+                        for entry in logs {
+                            view.wc_history.insert(0, entry);
+                        }
+                        view.wc_history.truncate(60);
+                        let kind = if fail == 0 {
+                            ToastKind::Success
+                        } else {
+                            ToastKind::Warning
+                        };
+                        view.showcase_toast(
+                            kind,
+                            format!(
+                                "Đã {} tweak đã chọn: thành công {ok}, lỗi {fail}.",
+                                if revert { "hoàn tác" } else { "áp dụng" }
+                            ),
+                            cx,
+                        );
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            DialogKind::CreateRestorePoint => {
+                self.dialog = None;
+                if self.wc_restore_point_busy {
+                    return;
+                }
+                self.wc_restore_point_busy = true;
+                cx.notify();
+                cx.spawn(async move |this, cx| {
+                    let res = cx
+                        .background_executor()
+                        .spawn(async move {
+                            crate::modules::windows_care::create_restore_point("TM-System-Manager")
+                        })
+                        .await;
+                    let _ = this.update(cx, |view, cx| {
+                        view.wc_restore_point_busy = false;
+                        match res {
+                            Ok(()) => view.showcase_toast(
+                                ToastKind::Success,
+                                "Đã tạo System Restore Point thành công.",
+                                cx,
+                            ),
+                            Err(err) => view.showcase_toast(ToastKind::Danger, err, cx),
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            DialogKind::InstallSelectedWinget => {
+                self.dialog = None;
+                if self.wc_winget_busy {
+                    return;
+                }
+                let ids: Vec<&'static str> = self.wc_selected_winget.iter().copied().collect();
+                if ids.is_empty() {
+                    self.showcase_toast(ToastKind::Info, "Chưa chọn phần mềm nào.", cx);
+                    return;
+                }
+                self.wc_winget_busy = true;
+                cx.notify();
+                cx.spawn(async move |this, cx| {
+                    let (ok, fail) = cx
+                        .background_executor()
+                        .spawn(async move {
+                            crate::modules::windows_care::install_winget_packages(&ids)
+                        })
+                        .await;
+                    let _ = this.update(cx, |view, cx| {
+                        view.wc_winget_busy = false;
+                        view.wc_selected_winget.clear();
+                        let kind = if fail == 0 {
+                            ToastKind::Success
+                        } else {
+                            ToastKind::Warning
+                        };
+                        view.showcase_toast(
+                            kind,
+                            format!("Cài đặt winget xong: thành công {ok}, lỗi {fail}."),
+                            cx,
+                        );
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            DialogKind::RemoveWindowsStartup => {
+                self.dialog = None;
+                if let Some((hive, name, target_enabled)) = self.wc_pending_startup_toggle.take() {
+                    let h = hive.clone();
+                    let n = name.clone();
+                    self.wc_startup_busy = true;
+                    cx.notify();
+                    cx.spawn(async move |this, cx| {
+                        let (res, list) = cx
+                            .background_executor()
+                            .spawn(async move {
+                                let r = crate::modules::windows_care::set_startup_enabled(
+                                    &h,
+                                    &n,
+                                    target_enabled,
+                                );
+                                let l = crate::modules::windows_care::load_startup_entries();
+                                (r, l)
+                            })
+                            .await;
+                        let _ = this.update(cx, |view, cx| {
+                            view.wc_startup_busy = false;
+                            view.wc_startup = list;
+                            match res {
+                                Ok(()) => view.showcase_toast(
+                                    ToastKind::Success,
+                                    format!(
+                                        "Đã {} khởi động: {name}.",
+                                        if target_enabled { "bật" } else { "tắt" }
+                                    ),
+                                    cx,
+                                ),
+                                Err(err) => view.showcase_toast(ToastKind::Danger, err, cx),
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                }
+            }
+            DialogKind::DeleteTelegramFile { message_id } => {
+                self.dialog = None;
+                let fid = self.td_snapshot.selected_folder_id;
+                if let Some(w) = &self.td_worker {
+                    self.td_busy = true;
+                    let _ = w.send(crate::modules::telegram_drive::TdCmd::DeleteFile {
+                        folder_id: fid,
+                        message_id,
+                    });
+                    self.td_snapshot.files.retain(|f| f.id != message_id);
+                }
+                cx.notify();
+            }
             DialogKind::ClearNotifications => {
                 self.dialog = None;
                 self.clear_notifications();
@@ -2313,7 +3131,14 @@ impl AppView {
         message: impl Into<SharedString>,
         cx: &mut Context<Self>,
     ) {
-        self.push_toast(kind, message);
+        let msg: SharedString = message.into();
+        let clamped = crate::modules::windows_care::short_error_line(&msg);
+        let final_msg: SharedString = if msg.contains('\n') || msg.chars().count() > 180 {
+            clamped.into()
+        } else {
+            msg
+        };
+        self.push_toast(kind, final_msg);
         cx.notify();
     }
 
@@ -2826,6 +3651,7 @@ impl AppView {
             "route:data-manager" => self.go_to(Screen::DataManager, cx),
             "route:windows-care" => self.go_to(Screen::WindowsCare, cx),
             "route:license-center" => self.go_to(Screen::LicenseCenter, cx),
+            "route:telegram-drive" => self.go_to(Screen::TelegramDrive, cx),
             "route:yt-dlp" => self.go_to(Screen::YtDlp, cx),
             "route:updates" => self.go_to(Screen::Updates, cx),
             "route:resources" => self.go_to(Screen::Resources, cx),
@@ -2904,6 +3730,7 @@ impl AppView {
                                 Screen::DataManager => "route:data-manager",
                                 Screen::WindowsCare => "route:windows-care",
                                 Screen::LicenseCenter => "route:license-center",
+                                Screen::TelegramDrive => "route:telegram-drive",
                                 Screen::YtDlp => "route:yt-dlp",
                                 Screen::Updates => "route:updates",
                                 Screen::Resources => "route:resources",
@@ -3227,6 +4054,7 @@ impl Render for AppView {
             || self.dm_open_menu.is_some()
             || self.wc_open_menu.is_some()
             || self.lic_open_menu.is_some()
+            || self.td_open_menu.is_some()
         {
             root = root.child(crate::components::dropdown_menu::click_away_backdrop(
                 cx.listener(|this, _: &MouseDownEvent, _window, cx| {
@@ -3238,6 +4066,8 @@ impl Render for AppView {
                     this.wc_menu_pos = None;
                     this.lic_open_menu = None;
                     this.lic_menu_pos = None;
+                    this.td_open_menu = None;
+                    this.td_menu_pos = None;
                     cx.notify();
                 }),
             ));
@@ -3329,6 +4159,10 @@ impl Render for AppView {
                 SlideoverKind::WindowsCareConfig => (
                     crate::i18n::t(lang, "nav.windows_care"),
                     crate::i18n::t(lang, "module.settings_subtitle"),
+                ),
+                SlideoverKind::WindowsCareHistory => (
+                    "Lịch sử & chi tiết lỗi",
+                    crate::i18n::t(lang, "nav.windows_care"),
                 ),
                 SlideoverKind::LicenseCenterConfig => (
                     crate::i18n::t(lang, "nav.license_center"),
@@ -3497,7 +4331,64 @@ impl AppView {
             .replacen("{}", &self.downloads.active_count().to_string(), 1)
             .replacen("{}", &self.task_running_count().to_string(), 1)
             .replacen("{}", self.updates.phase().label(), 1);
-        crate::layout::status_bar::render(FOOTER_HEIGHT, status_line, &storage_hint, theme)
+        let active_task: Option<SharedString> = if self.wc_tweak_busy == Some("PRESET") {
+            Some("Đang chạy profile tối ưu...".into())
+        } else if self.wc_tweak_busy == Some("BATCH") {
+            Some("Đang chạy nhóm tweak đã chọn...".into())
+        } else if self.wc_tweak_busy.is_some() {
+            Some("Đang áp dụng tweak Windows...".into())
+        } else if self.wc_repair_busy.is_some() {
+            Some("Đang chạy tác vụ sửa lỗi...".into())
+        } else if self.wc_restore_point_busy {
+            Some("Đang tạo Restore Point...".into())
+        } else if self.wc_winget_busy {
+            Some("Đang cài ứng dụng qua winget...".into())
+        } else if self.wc_security_busy {
+            Some("Đang quét bảo mật...".into())
+        } else if self.wc_suspicious_busy {
+            Some("Đang quét process/service lạ...".into())
+        } else if self.wc_services_busy {
+            Some("Đang đọc dịch vụ Windows...".into())
+        } else if self.wc_startup_busy {
+            Some("Đang quét Startup...".into())
+        } else if self.wc_tweak_states_busy {
+            Some("Đang quét trạng thái registry...".into())
+        } else if self.wc_pagefile_busy {
+            Some("Đang quét RAM ảo...".into())
+        } else if self.win_care_clean_busy {
+            Some("Đang dọn rác Windows...".into())
+        } else if self.win_care_refresh_busy {
+            Some("Đang làm mới Chăm sóc Windows...".into())
+        } else if self.dm_check_all_busy {
+            Some("Đang kiểm tra kết nối DB...".into())
+        } else if self.dm_mongo_busy.is_some() {
+            Some("Đang xử lý MongoDB backup/sync...".into())
+        } else if self.data_mgr_refresh_busy {
+            Some("Đang làm mới Quản lý dữ liệu...".into())
+        } else if self.app_mgr_deploy_busy.is_some() {
+            Some("Đang triển khai / build ứng dụng...".into())
+        } else if self.app_mgr_doctor_busy {
+            Some("Đang chạy Doctor kiểm tra app...".into())
+        } else if self.app_mgr_discovery_busy {
+            Some("Đang quét thư mục dự án...".into())
+        } else if self.app_mgr_refresh_busy {
+            Some("Đang làm mới Quản lý ứng dụng...".into())
+        } else if self.license_sync_busy {
+            Some("Đang đồng bộ Google Sheet...".into())
+        } else if self.license_refresh_busy {
+            Some("Đang kiểm tra bản quyền...".into())
+        } else if self.td_busy {
+            Some("Đang xử lý Telegram Drive...".into())
+        } else {
+            None
+        };
+        crate::layout::status_bar::render_with_activity(
+            FOOTER_HEIGHT,
+            status_line,
+            active_task,
+            &storage_hint,
+            theme,
+        )
     }
 
     fn content(&mut self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
@@ -3507,6 +4398,7 @@ impl AppView {
             Screen::DataManager => self.data_manager_screen(theme, cx).into_any_element(),
             Screen::WindowsCare => self.windows_care_screen(theme, cx).into_any_element(),
             Screen::LicenseCenter => self.license_center_screen(theme, cx).into_any_element(),
+            Screen::TelegramDrive => self.telegram_drive_screen(theme, cx).into_any_element(),
             Screen::YtDlp => self.ytdlp_screen(theme, cx).into_any_element(),
             Screen::Updates => self.updates_screen(theme, cx).into_any_element(),
             Screen::Resources => self.resources_screen(theme, cx).into_any_element(),
@@ -4681,10 +5573,11 @@ impl AppView {
         } else {
             crate::i18n::t(lang, "app_mgr.doctor_run")
         };
-        let doctor_btn = widgets::icon_button(
+        let doctor_btn = widgets::loading_icon_button(
             "app-mgr-doctor",
             Icon::ShieldCheck,
             doctor_label,
+            self.app_mgr_doctor_busy,
             &theme,
         )
         .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
@@ -4712,10 +5605,11 @@ impl AppView {
         } else {
             crate::i18n::t(lang, "app_mgr.discover_btn")
         };
-        let discover_btn = widgets::icon_button(
+        let discover_btn = widgets::loading_icon_button(
             "app-mgr-discover",
             Icon::FolderOpen,
             discover_label,
+            self.app_mgr_discovery_busy,
             &theme,
         )
         .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
@@ -4774,10 +5668,11 @@ impl AppView {
         } else {
             crate::i18n::t(lang, "common.refresh")
         };
-        let refresh_btn = widgets::icon_button(
+        let refresh_btn = widgets::loading_icon_button(
             "app-mgr-refresh",
             Icon::RefreshCw,
             refresh_label,
+            self.app_mgr_refresh_busy,
             &theme,
         )
         .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
@@ -6518,10 +7413,11 @@ impl AppView {
         } else {
             crate::i18n::t(lang, "common.refresh")
         };
-        let refresh_btn = widgets::icon_button(
+        let refresh_btn = widgets::loading_icon_button(
             "data-mgr-refresh",
             Icon::RefreshCw,
             refresh_label,
+            self.data_mgr_refresh_busy,
             &theme,
         )
         .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
@@ -6578,18 +7474,15 @@ impl AppView {
             cx.notify();
         }));
 
-        let check_all_btn = widgets::icon_button(
+        let check_all_btn = widgets::loading_icon_button(
             "dm-check-all",
-            if self.dm_check_all_busy {
-                Icon::RefreshCw
-            } else {
-                Icon::ShieldCheck
-            },
+            Icon::ShieldCheck,
             if self.dm_check_all_busy {
                 "Đang kiểm tra..."
             } else {
                 "Kiểm tra tất cả kết nối"
             },
+            self.dm_check_all_busy,
             &theme,
         )
         .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
@@ -7288,87 +8181,15 @@ impl AppView {
                 )
                 .len();
                 let busy = self.dm_mongo_busy.as_deref() == Some(mp.id.as_str());
-                let masked_atlas = crate::modules::data_manager::mask_mongo_uri(&mp.atlas_uri);
+                let masked_uri = if mp.has_atlas() {
+                    crate::modules::data_manager::mask_mongo_uri(&mp.atlas_uri)
+                } else {
+                    crate::modules::data_manager::mask_mongo_uri(&mp.local_uri)
+                };
 
                 let dump_bin = self.dm_mongo_tools.mongodump.clone();
                 let mp_ba = mp.clone();
                 let root_ba = mongo_root.clone();
-                let backup_atlas_btn = widgets::icon_button(
-                    format!("mg-ba-{}", mp.id),
-                    Icon::Download,
-                    if busy {
-                        crate::i18n::t(lang, "data_mgr.mongo_busy")
-                    } else {
-                        crate::i18n::t(lang, "data_mgr.mongo_backup_atlas")
-                    },
-                    &theme,
-                )
-                .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                    let Some(bin) = dump_bin.clone() else {
-                        this.showcase_toast(
-                            ToastKind::Danger,
-                            crate::i18n::t(this.settings.language, "data_mgr.mongo_tools_missing"),
-                            cx,
-                        );
-                        return;
-                    };
-                    if this.dm_mongo_busy.is_some() {
-                        return;
-                    }
-                    let id = mp_ba.id.clone();
-                    let pname = mp_ba.project_name.clone();
-                    let uri = mp_ba.atlas_uri.clone();
-                    let db = mp_ba.atlas_db.clone();
-                    let out_dir = crate::modules::data_manager::mongo_backup_dir(
-                        &root_ba,
-                        &pname,
-                        "Atlas",
-                    )
-                    .join(crate::modules::data_manager::backup_timestamp_folder());
-                    let log_path = crate::modules::data_manager::mongo_log_path(
-                        this.paths.as_ref().map(|p| p.data.as_path()),
-                        &pname,
-                        "backup-atlas",
-                    );
-                    this.dm_mongo_busy = Some(id);
-                    this.dm_mongo_last_log = Some((format!("{pname} Atlas"), log_path.clone()));
-                    cx.notify();
-                    let keep_n = this.dm_backup.keep_last_n;
-                    let root_prune = root_ba.clone();
-                    let pname_prune = pname.clone();
-                    cx.spawn(async move |this, cx| {
-                        let res = cx
-                            .background_executor()
-                            .spawn(async move {
-                                crate::modules::data_manager::run_mongodump_hidden(
-                                    &bin, &uri, &db, &out_dir, &log_path,
-                                )?;
-                                if keep_n > 0 {
-                                    crate::modules::data_manager::prune_old_mongo_backups(
-                                        &root_prune,
-                                        &pname_prune,
-                                        "Atlas",
-                                        keep_n,
-                                    );
-                                }
-                                Ok::<(), String>(())
-                            })
-                            .await;
-                        let _ = this.update(cx, |view, cx| {
-                            view.dm_mongo_busy = None;
-                            match res {
-                                Ok(()) => view.showcase_toast(
-                                    ToastKind::Success,
-                                    crate::i18n::t(view.settings.language, "data_mgr.mongo_backup_ok"),
-                                    cx,
-                                ),
-                                Err(err) => view.showcase_toast(ToastKind::Danger, err, cx),
-                            }
-                            cx.notify();
-                        });
-                    })
-                    .detach();
-                }));
 
                 let menu_open = self.dm_open_menu.as_deref() == Some(mp.id.as_str());
                 let mk_menu_item = |id: String, label: &'static str, color: Hsla| {
@@ -7440,6 +8261,83 @@ impl AppView {
                                     .flex()
                                     .flex_col()
                                     .gap(px(2.))
+                                    .when(mp.has_atlas(), |d| {
+                                        d.child(mk_menu_item(format!("mg-m-ba-{}", mp.id), "data_mgr.mongo_backup_atlas", theme.text).on_click(
+                                            cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                                this.dm_open_menu = None;
+                                                this.dm_menu_pos = None;
+                                                let Some(bin) = dump_bin.clone() else {
+                                                    this.showcase_toast(
+                                                        ToastKind::Danger,
+                                                        crate::i18n::t(this.settings.language, "data_mgr.mongo_tools_missing"),
+                                                        cx,
+                                                    );
+                                                    cx.notify();
+                                                    return;
+                                                };
+                                                if this.dm_mongo_busy.is_some() {
+                                                    cx.notify();
+                                                    return;
+                                                }
+                                                let id = mp_ba.id.clone();
+                                                let pname = mp_ba.project_name.clone();
+                                                let uri = mp_ba.atlas_uri.clone();
+                                                let db = mp_ba.atlas_db.clone();
+                                                let out_dir = crate::modules::data_manager::mongo_backup_dir(
+                                                    &root_ba,
+                                                    &pname,
+                                                    "Atlas",
+                                                )
+                                                .join(crate::modules::data_manager::backup_timestamp_folder());
+                                                let log_path = crate::modules::data_manager::mongo_log_path(
+                                                    this.paths.as_ref().map(|p| p.data.as_path()),
+                                                    &pname,
+                                                    "backup-atlas",
+                                                );
+                                                this.dm_mongo_busy = Some(id);
+                                                this.dm_mongo_last_log = Some((format!("{pname} Atlas"), log_path.clone()));
+                                                cx.notify();
+                                                let keep_n = this.dm_backup.keep_last_n;
+                                                let root_prune = root_ba.clone();
+                                                let pname_prune = pname.clone();
+                                                cx.spawn(async move |this, cx| {
+                                                    let res = cx
+                                                        .background_executor()
+                                                        .spawn(async move {
+                                                            crate::modules::data_manager::run_mongodump_hidden(
+                                                                &bin, &uri, &db, &out_dir, &log_path,
+                                                            )?;
+                                                            if keep_n > 0 {
+                                                                crate::modules::data_manager::prune_old_mongo_backups(
+                                                                    &root_prune,
+                                                                    &pname_prune,
+                                                                    "Atlas",
+                                                                    keep_n,
+                                                                );
+                                                            }
+                                                            Ok::<(), String>(())
+                                                        })
+                                                        .await;
+                                                    let _ = this.update(cx, |view, cx| {
+                                                        view.dm_mongo_busy = None;
+                                                        match res {
+                                                            Ok(()) => view.showcase_toast(
+                                                                ToastKind::Success,
+                                                                crate::i18n::t(
+                                                                    view.settings.language,
+                                                                    "data_mgr.mongo_backup_ok",
+                                                                ),
+                                                                cx,
+                                                            ),
+                                                            Err(err) => view.showcase_toast(ToastKind::Danger, err, cx),
+                                                        }
+                                                        cx.notify();
+                                                    });
+                                                })
+                                                .detach();
+                                            }),
+                                        ))
+                                    })
                                     .child(mk_menu_item(format!("mg-m-bl-{}", mp.id), "data_mgr.mongo_backup_local", theme.text).on_click(
                                         cx.listener(move |this, _: &ClickEvent, _window, cx| {
                                             this.dm_open_menu = None;
@@ -7495,67 +8393,53 @@ impl AppView {
                                             .detach();
                                         }),
                                     ))
-                                    .child(mk_menu_item(format!("mg-m-sync-{}", mp.id), "data_mgr.mongo_sync_a2l", theme.accent).on_click(
-                                        cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                                            this.dm_open_menu = None;
-                                            let (Some(dbin), Some(rbin)) = (dump_bin_s.clone(), restore_bin_s.clone()) else {
-                                                this.showcase_toast(
-                                                    ToastKind::Danger,
-                                                    crate::i18n::t(this.settings.language, "data_mgr.mongo_tools_missing"),
+                                    .when(mp.has_local() && mp.has_atlas(), |d| {
+                                        let _ = (dump_bin_s.clone(), restore_bin_s.clone());
+                                        d.child(mk_menu_item(format!("mg-m-sync-{}", mp.id), "data_mgr.mongo_sync_a2l", theme.accent).on_click(
+                                            cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                                this.dm_open_menu = None;
+                                                this.dm_menu_pos = None;
+                                                if this.dm_mongo_tools.mongodump.is_none()
+                                                    || this.dm_mongo_tools.mongorestore.is_none()
+                                                {
+                                                    this.showcase_toast(
+                                                        ToastKind::Danger,
+                                                        crate::i18n::t(
+                                                            this.settings.language,
+                                                            "data_mgr.mongo_tools_missing",
+                                                        ),
+                                                        cx,
+                                                    );
+                                                    cx.notify();
+                                                    return;
+                                                }
+                                                if this.dm_mongo_busy.is_some() {
+                                                    cx.notify();
+                                                    return;
+                                                }
+                                                let body = format!(
+                                                    "{} (Atlas: {} → Local: {})\n\n{}",
+                                                    mp_s.project_name,
+                                                    mp_s.atlas_db,
+                                                    mp_s.local_db,
+                                                    crate::i18n::t(
+                                                        this.settings.language,
+                                                        "dialog.dm_sync_a2l.body",
+                                                    )
+                                                );
+                                                this.dm_pending_sync_a2l =
+                                                    Some((mp_s.clone(), root_s.clone()));
+                                                this.open_confirm_dialog(
+                                                    DialogKind::ConfirmMongoSyncA2L,
+                                                    "dialog.dm_sync_a2l.title",
+                                                    body,
+                                                    "dialog.dm_sync_a2l.confirm",
+                                                    true,
                                                     cx,
                                                 );
-                                                cx.notify();
-                                                return;
-                                            };
-                                            if this.dm_mongo_busy.is_some() {
-                                                cx.notify();
-                                                return;
-                                            }
-                                            let id = mp_s.id.clone();
-                                            let pname = mp_s.project_name.clone();
-                                            let a_uri = mp_s.atlas_uri.clone();
-                                            let a_db = mp_s.atlas_db.clone();
-                                            let l_uri = mp_s.local_uri.clone();
-                                            let l_db = mp_s.local_db.clone();
-                                            let out_dir = crate::modules::data_manager::mongo_backup_dir(&root_s, &pname, "Atlas")
-                                                .join(crate::modules::data_manager::backup_timestamp_folder());
-                                            let log_path = crate::modules::data_manager::mongo_log_path(
-                                                this.paths.as_ref().map(|p| p.data.as_path()),
-                                                &pname,
-                                                "sync",
-                                            );
-                                            this.dm_mongo_busy = Some(id);
-                                            this.dm_mongo_last_log = Some((format!("{pname} Sync"), log_path.clone()));
-                                            cx.notify();
-                                            cx.spawn(async move |this, cx| {
-                                                let res = cx
-                                                    .background_executor()
-                                                    .spawn(async move {
-                                                        crate::modules::data_manager::run_mongodump_hidden(
-                                                            &dbin, &a_uri, &a_db, &out_dir, &log_path,
-                                                        )?;
-                                                        let db_folder = out_dir.join(&a_db);
-                                                        crate::modules::data_manager::run_mongorestore_hidden(
-                                                            &rbin, &l_uri, &l_db, &db_folder, &log_path,
-                                                        )
-                                                    })
-                                                    .await;
-                                                let _ = this.update(cx, |view, cx| {
-                                                    view.dm_mongo_busy = None;
-                                                    match res {
-                                                        Ok(()) => view.showcase_toast(
-                                                            ToastKind::Success,
-                                                            crate::i18n::t(view.settings.language, "data_mgr.mongo_sync_ok"),
-                                                            cx,
-                                                        ),
-                                                        Err(err) => view.showcase_toast(ToastKind::Danger, err, cx),
-                                                    }
-                                                    cx.notify();
-                                                });
-                                            })
-                                            .detach();
-                                        }),
-                                    ))
+                                            }),
+                                        ))
+                                    })
                                     .child(mk_menu_item(format!("mg-m-rl-{}", mp.id), "data_mgr.mongo_restore_local", theme.text).on_click(
                                         cx.listener(move |this, _: &ClickEvent, _window, cx| {
                                             this.dm_open_menu = None;
@@ -7813,7 +8697,7 @@ impl AppView {
                                     div()
                                         .text_size(px(11.))
                                         .text_color(theme.muted)
-                                        .child(widgets::truncate(&masked_atlas, 78)),
+                                        .child(widgets::truncate(&masked_uri, 78)),
                                 ),
                         )
                         .child(
@@ -7821,7 +8705,14 @@ impl AppView {
                                 .flex()
                                 .items_center()
                                 .gap(px(6.))
-                                .child(backup_atlas_btn)
+                                .when(busy, |d| {
+                                    d.child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .text_color(theme.accent)
+                                            .child(crate::i18n::t(lang, "data_mgr.mongo_busy")),
+                                    )
+                                })
                                 .child(more_wrap),
                         ),
                 );
@@ -7913,10 +8804,11 @@ impl AppView {
         } else {
             crate::i18n::t(lang, "common.refresh")
         };
-        let refresh_btn = widgets::icon_button(
+        let refresh_btn = widgets::loading_icon_button(
             "win-care-refresh",
             Icon::RefreshCw,
             refresh_label,
+            self.win_care_refresh_busy,
             &theme,
         )
         .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
@@ -7941,6 +8833,21 @@ impl AppView {
             .detach();
         }));
 
+        let wc_history_btn = widgets::icon_button(
+            "win-care-history",
+            Icon::FileText,
+            if self.wc_history.is_empty() {
+                "Lịch sử & chi tiết lỗi".to_string()
+            } else {
+                format!("Lịch sử & chi tiết lỗi ({})", self.wc_history.len())
+            },
+            &theme,
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+            this.slideover = Some(SlideoverKind::WindowsCareHistory);
+            cx.notify();
+        }));
+
         let wc_config_btn = widgets::icon_button(
             "win-care-config",
             Icon::Settings,
@@ -7956,6 +8863,7 @@ impl AppView {
             .flex()
             .items_center()
             .gap(px(8.))
+            .child(wc_history_btn)
             .child(wc_config_btn)
             .child(refresh_btn)
             .into_any_element();
@@ -7985,6 +8893,7 @@ impl AppView {
         let (total_reclaim, total_truncated) = snap.total_reclaimable_bytes();
         let total_reclaim_fmt =
             crate::modules::windows_care::format_bytes(total_reclaim, total_truncated);
+        let elevated = crate::modules::windows_care::is_elevated();
         let wc_strip = div()
             .id("wc-status-strip")
             .cursor_pointer()
@@ -8035,9 +8944,46 @@ impl AppView {
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.success)
                             .child(format!("Dọn ước tính: {total_reclaim_fmt}")),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(if elevated {
+                                theme.success
+                            } else {
+                                theme.warning
+                            })
+                            .child(if elevated {
+                                "Quyền: Admin"
+                            } else {
+                                "Quyền: Thường"
+                            }),
                     ),
             )
-            .child(icon(Icon::ChevronRight, 14.0, theme.muted));
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .when(!elevated, |d| {
+                        d.child(
+                            widgets::secondary_button(
+                                "wc-relaunch-admin",
+                                "Mở bằng Admin",
+                                &theme,
+                            )
+                            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                cx.stop_propagation();
+                                match crate::modules::windows_care::relaunch_as_admin() {
+                                    Ok(()) => cx.quit(),
+                                    Err(err) => this.showcase_toast(ToastKind::Danger, err, cx),
+                                }
+                            })),
+                        )
+                    })
+                    .child(icon(Icon::ChevronRight, 14.0, theme.muted)),
+            );
 
         let safe_clean_btn = widgets::button_with_icon(
             "wc-clean-safe-btn",
@@ -8064,40 +9010,125 @@ impl AppView {
             );
         }));
 
+        let selected_count = self.wc_selected_cleanup.len();
+        let clean_selected_btn = widgets::button_with_icon(
+            "wc-clean-selected-btn",
+            Icon::Check,
+            format!("Dọn đã chọn ({selected_count})"),
+            &theme,
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+            if this.win_care_clean_busy {
+                return;
+            }
+            if this.wc_selected_cleanup.is_empty() {
+                this.showcase_toast(ToastKind::Info, "Hãy tích chọn ít nhất 1 mục để dọn.", cx);
+                return;
+            }
+            let lang = this.settings.language;
+            this.open_confirm_dialog(
+                DialogKind::CleanWindowsSelected,
+                "dialog.win_care_clean_selected.title",
+                crate::i18n::t(lang, "dialog.win_care_clean_selected.body").to_string(),
+                "dialog.win_care_clean_selected.confirm",
+                true,
+                cx,
+            );
+        }));
+
+        let mut group_pills = div().flex().flex_wrap().items_center().gap(px(6.)).child(
+            div()
+                .id("wc-group-all")
+                .cursor_pointer()
+                .px(px(10.))
+                .py(px(4.))
+                .text_size(px(11.))
+                .bg(if self.wc_cleanup_group.is_none() {
+                    theme.accent
+                } else {
+                    theme.bg_alt
+                })
+                .text_color(if self.wc_cleanup_group.is_none() {
+                    theme.on_accent
+                } else {
+                    theme.text
+                })
+                .border_1()
+                .border_color(if self.wc_cleanup_group.is_none() {
+                    theme.accent
+                } else {
+                    theme.border
+                })
+                .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                    this.wc_cleanup_group = None;
+                    cx.notify();
+                }))
+                .child("Tất cả"),
+        );
+        for grp in crate::modules::windows_care::CleanupGroup::ALL {
+            let active = self.wc_cleanup_group == Some(grp);
+            group_pills = group_pills.child(
+                div()
+                    .id(format!("wc-group-{}", grp.label()))
+                    .cursor_pointer()
+                    .px(px(10.))
+                    .py(px(4.))
+                    .text_size(px(11.))
+                    .bg(if active { theme.accent } else { theme.bg_alt })
+                    .text_color(if active {
+                        theme.on_accent
+                    } else {
+                        theme.text
+                    })
+                    .border_1()
+                    .border_color(if active { theme.accent } else { theme.border })
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                        this.wc_cleanup_group = Some(grp);
+                        cx.notify();
+                    }))
+                    .child(grp.label()),
+            );
+        }
+
         let total_label = crate::i18n::t(lang, "win_care.total_reclaimable").replace(
             "{}",
             &total_reclaim_fmt,
         );
-        let mut list = div().flex().flex_col().gap(px(8.)).child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(12.))
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.text)
-                        .child(crate::i18n::t(lang, "win_care.cleanup_preview")),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.))
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.accent)
-                                .child(total_label),
-                        )
-                        .child(safe_clean_btn),
-                ),
-        );
+        let mut list = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.))
+                    .child(group_pills)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.accent)
+                                    .child(total_label),
+                            )
+                            .when(selected_count > 0, |d| d.child(clean_selected_btn))
+                            .child(safe_clean_btn),
+                    ),
+            );
 
-        for row in &snap.cleanup_preview {
+        for row in snap
+            .cleanup_preview
+            .iter()
+            .filter(|r| self.wc_cleanup_group.is_none_or(|g| r.spec.group == g))
+        {
             let privilege_label = if row.spec.requires_admin {
                 crate::i18n::t(lang, "win_care.admin_required")
             } else {
@@ -8289,21 +9320,62 @@ impl AppView {
                 .child(
                     div()
                         .flex()
-                        .flex_col()
-                        .gap(px(2.))
+                        .items_center()
+                        .gap(px(10.))
                         .min_w(px(0.))
                         .child(
-                            div()
-                                .text_size(px(13.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.text)
-                                .child(spec_name),
+                            widgets::checkbox(
+                                format!("wc-chk-{spec_id}"),
+                                self.wc_selected_cleanup.contains(spec_id),
+                                false,
+                                spec_name,
+                                &theme,
+                            )
+                            .on_click(cx.listener(
+                                move |this, checked: &bool, _window, cx| {
+                                    if *checked {
+                                        this.wc_selected_cleanup.insert(spec_id);
+                                    } else {
+                                        this.wc_selected_cleanup.remove(spec_id);
+                                    }
+                                    cx.notify();
+                                },
+                            )),
                         )
                         .child(
                             div()
-                                .text_size(px(11.))
-                                .text_color(theme.muted)
-                                .child(widgets::truncate(&path_display, 72)),
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .min_w(px(0.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .child(
+                                            div()
+                                                .text_size(px(13.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(theme.text)
+                                                .child(spec_name),
+                                        )
+                                        .child(
+                                            div()
+                                                .px(px(6.))
+                                                .py(px(1.))
+                                                .text_size(px(10.))
+                                                .bg(theme.bg_alt)
+                                                .text_color(theme.muted)
+                                                .child(row.spec.group.label()),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(theme.muted)
+                                        .child(widgets::truncate(&path_display, 72)),
+                                ),
                         ),
                 )
                 .child(
@@ -8398,11 +9470,71 @@ impl AppView {
             ));
         }
 
-        let wc_list_max_h = (self.viewport_height - 235.0).max(240.0);
+        let mut tab_bar = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(2.))
+            .border_b_1()
+            .border_color(theme.border);
+        for tab in crate::modules::windows_care::WindowsCareTab::ALL {
+            let active = self.wc_tab == tab;
+            tab_bar = tab_bar.child(
+                div()
+                    .id(format!("wc-tab-{}", tab.label()))
+                    .role(Role::Tab)
+                    .cursor_pointer()
+                    .px(px(12.))
+                    .py(px(7.))
+                    .text_size(px(12.))
+                    .font_weight(if active {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .bg(if active { theme.surface } else { gpui::transparent_black() })
+                    .text_color(if active { theme.accent } else { theme.muted })
+                    .border_b_2()
+                    .border_color(if active {
+                        theme.accent
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .hover(|h| h.text_color(theme.text))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                        this.wc_tab = tab;
+                        this.wc_open_menu = None;
+                        this.wc_menu_pos = None;
+                        cx.notify();
+                    }))
+                    .child(tab.label()),
+            );
+        }
+
+        let active_body = match self.wc_tab {
+            crate::modules::windows_care::WindowsCareTab::Cleanup => list.into_any_element(),
+            crate::modules::windows_care::WindowsCareTab::Security => {
+                self.wc_security_tab(&theme, cx)
+            }
+            crate::modules::windows_care::WindowsCareTab::Repair => {
+                self.wc_repair_tab(&theme, cx)
+            }
+            crate::modules::windows_care::WindowsCareTab::Services => {
+                self.wc_services_tab(&theme, cx)
+            }
+            crate::modules::windows_care::WindowsCareTab::Tweaks => {
+                self.wc_tweaks_tab(&theme, cx)
+            }
+            crate::modules::windows_care::WindowsCareTab::Safety => {
+                self.wc_safety_tab(quick_launch.into_any_element(), &theme, cx)
+            }
+        };
+
+        let wc_list_max_h = (self.viewport_height - 275.0).max(240.0);
         div()
             .flex()
             .flex_col()
-            .gap(px(14.))
+            .gap(px(12.))
             .child(crate::components::page_header::render(
                 crate::i18n::t(lang, meta.nav_i18n_key),
                 Some(crate::i18n::t(lang, meta.description_i18n_key).into()),
@@ -8410,6 +9542,7 @@ impl AppView {
                 Some(wc_header_actions),
             ))
             .child(wc_strip)
+            .child(tab_bar)
             .child(
                 div()
                     .id("wc-scroll-body")
@@ -8420,8 +9553,2195 @@ impl AppView {
                     .flex_col()
                     .gap(px(16.))
                     .pr(px(4.))
-                    .child(quick_launch)
-                    .child(list),
+                    .child(active_body),
+            )
+    }
+
+    fn wc_security_tab(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let theme = *theme;
+        let busy = self.wc_security_busy;
+        let scan_btn = widgets::loading_button(
+            "wc-sec-scan-btn",
+            "Quét bảo mật",
+            "Đang quét...",
+            busy,
+            &theme,
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+            if this.wc_security_busy {
+                return;
+            }
+            this.wc_security_busy = true;
+            cx.notify();
+            cx.spawn(async move |this, cx| {
+                let report = cx
+                    .background_executor()
+                    .spawn(async move { crate::modules::windows_care::run_security_audit() })
+                    .await;
+                let _ = this.update(cx, |view, cx| {
+                    let score = report.score;
+                    view.wc_security = Some(report);
+                    view.wc_security_busy = false;
+                    view.showcase_toast(
+                        if score >= 80 {
+                            ToastKind::Success
+                        } else {
+                            ToastKind::Warning
+                        },
+                        format!("Điểm bảo mật hệ thống: {score}/100."),
+                        cx,
+                    );
+                    cx.notify();
+                });
+            })
+            .detach();
+        }));
+
+        let mut col = div().flex().flex_col().gap(px(10.)).child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .child(match &self.wc_security {
+                    Some(rep) => {
+                        let color = if rep.score >= 80 {
+                            theme.success
+                        } else if rep.score >= 50 {
+                            theme.warning
+                        } else {
+                            theme.danger
+                        };
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .text_size(px(16.))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(color)
+                                    .child(format!("{}/100", rep.score)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(theme.muted)
+                                    .child("Security Score (read-only)"),
+                            )
+                    }
+                    None => div()
+                        .text_size(px(12.))
+                        .text_color(theme.muted)
+                        .child("Nhấn 'Quét bảo mật' để kiểm tra Defender, Firewall, UAC, RDP, SMBv1, SmartScreen, BitLocker và TPM."),
+                })
+                .child(scan_btn),
+        );
+
+        if let Some(rep) = &self.wc_security {
+            for item in &rep.items {
+                let (ic, color) = match item.level {
+                    crate::modules::windows_care::SecurityLevel::Ok => {
+                        (Icon::CircleCheck, theme.success)
+                    }
+                    crate::modules::windows_care::SecurityLevel::Warning => {
+                        (Icon::TriangleAlert, theme.warning)
+                    }
+                    crate::modules::windows_care::SecurityLevel::Critical => {
+                        (Icon::CircleX, theme.danger)
+                    }
+                    crate::modules::windows_care::SecurityLevel::Unknown => {
+                        (Icon::Info, theme.muted)
+                    }
+                };
+                let uri = item.settings_uri;
+                col = col.child(
+                    widgets::card(&theme)
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.))
+                        .p(px(12.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.))
+                                .min_w(px(0.))
+                                .child(icon(ic, 16.0, color))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.))
+                                        .child(
+                                            div()
+                                                .text_size(px(13.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(theme.text)
+                                                .child(item.title),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.))
+                                                .text_color(theme.muted)
+                                                .child(item.detail),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.))
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(color)
+                                        .child(item.status_text.clone()),
+                                )
+                                .child(
+                                    widgets::icon_button(
+                                        format!("wc-sec-open-{}", item.id),
+                                        Icon::Settings,
+                                        "Mở Windows Settings",
+                                        &theme,
+                                    )
+                                    .on_click(cx.listener(move |_, _: &ClickEvent, _, _| {
+                                        crate::modules::windows_care::open_windows_settings(uri);
+                                    })),
+                                ),
+                        ),
+                );
+            }
+        }
+        let sus_busy = self.wc_suspicious_busy;
+        let sus_scan_btn = widgets::loading_button(
+            "wc-sus-scan-btn",
+            "Quét process/service lạ",
+            "Đang quét...",
+            sus_busy,
+            &theme,
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+            if this.wc_suspicious_busy {
+                return;
+            }
+            this.wc_suspicious_busy = true;
+            cx.notify();
+            cx.spawn(async move |this, cx| {
+                let items = cx
+                    .background_executor()
+                    .spawn(async move { crate::modules::windows_care::scan_suspicious_items() })
+                    .await;
+                let _ = this.update(cx, |view, cx| {
+                    let count = items.len();
+                    view.wc_suspicious = Some(items);
+                    view.wc_suspicious_busy = false;
+                    view.showcase_toast(
+                        if count == 0 {
+                            ToastKind::Success
+                        } else {
+                            ToastKind::Warning
+                        },
+                        if count == 0 {
+                            "Không phát hiện process/service bất thường.".to_string()
+                        } else {
+                            format!("Phát hiện {count} mục cần kiểm tra.")
+                        },
+                        cx,
+                    );
+                    cx.notify();
+                });
+            })
+            .detach();
+        }));
+        col = col.child(
+            div()
+                .mt(px(8.))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.text)
+                        .child("Kiểm tra tiến trình & dịch vụ lạ (chỉ đọc)"),
+                )
+                .child(sus_scan_btn),
+        );
+        if let Some(items) = &self.wc_suspicious {
+            if items.is_empty() {
+                col = col.child(
+                    widgets::card(&theme).p(px(12.)).child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(theme.success)
+                            .child("An toàn: không phát hiện process hoặc service chạy từ thư mục tạm/bất thường."),
+                    ),
+                );
+            } else {
+                for (idx, it) in items.iter().enumerate() {
+                    let dir_path = std::path::Path::new(&it.path)
+                        .parent()
+                        .map(|p| p.to_path_buf());
+                    col = col.child(
+                        widgets::card(&theme)
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(12.))
+                            .p(px(12.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.))
+                                    .min_w(px(0.))
+                                    .child(
+                                        div()
+                                            .text_size(px(13.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme.warning)
+                                            .child(format!(
+                                                "[{}] {} {}",
+                                                it.kind,
+                                                it.name,
+                                                it.pid
+                                                    .map(|p| format!("(PID {p})"))
+                                                    .unwrap_or_default()
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .text_color(theme.muted)
+                                            .child(widgets::truncate(&it.reason, 90)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(10.))
+                                            .text_color(theme.muted)
+                                            .child(widgets::truncate(&it.path, 96)),
+                                    ),
+                            )
+                            .when_some(dir_path, |d, p| {
+                                d.child(
+                                    widgets::icon_button(
+                                        format!("wc-sus-dir-{idx}"),
+                                        Icon::FolderOpen,
+                                        "Mở thư mục",
+                                        &theme,
+                                    )
+                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                        if let Err(err) =
+                                            crate::modules::windows_care::open_target_folder(
+                                                "wc-sus",
+                                                Some(&p),
+                                            )
+                                        {
+                                            this.showcase_toast(ToastKind::Danger, err, cx);
+                                        }
+                                    })),
+                                )
+                            }),
+                    );
+                }
+            }
+        }
+        col.into_any_element()
+    }
+
+    fn wc_repair_tab(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let theme = *theme;
+        let last_log = self.wc_repair_last_log.clone();
+        let mut col = div().flex().flex_col().gap(px(8.)).child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme.muted)
+                        .child("Mỗi tác vụ chạy nền kèm log UTF-8 và yêu cầu xác nhận trước khi thực thi."),
+                )
+                .when_some(last_log, |d, (lt, lp)| {
+                    d.child(
+                        widgets::icon_button(
+                            "wc-repair-open-log",
+                            Icon::FileText,
+                            "Mở log sửa lỗi gần nhất",
+                            &theme,
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, _| {
+                            let shell = crate::services::shell::resolve_shell(
+                                &this.settings.preferred_shell,
+                                &this.detected_shells,
+                            );
+                            crate::services::shell::open_log_tail_window(
+                                shell.as_ref(),
+                                &lp,
+                                &lt,
+                            );
+                        })),
+                    )
+                }),
+        );
+
+        for spec in crate::modules::windows_care::REPAIR_CATALOG {
+            let busy = self.wc_repair_busy == Some(spec.id);
+            let id = spec.id;
+            let title = spec.title;
+            let preview = spec.command_preview;
+            let admin = spec.requires_admin;
+            col = col.child(
+                widgets::card(&theme)
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .p(px(12.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .min_w(px(0.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .child(
+                                        div()
+                                            .text_size(px(13.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme.text)
+                                            .child(title),
+                                    )
+                                    .child(
+                                        div()
+                                            .px(px(6.))
+                                            .py(px(1.))
+                                            .text_size(px(10.))
+                                            .bg(theme.bg_alt)
+                                            .text_color(theme.muted)
+                                            .child(spec.group),
+                                    )
+                                    .when(admin, |d| {
+                                        d.child(
+                                            div()
+                                                .text_size(px(10.))
+                                                .text_color(theme.warning)
+                                                .child("Admin"),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(theme.muted)
+                                    .child(spec.description),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.))
+                                    .text_color(theme.accent)
+                                    .child(preview),
+                            ),
+                    )
+                    .child(
+                        widgets::button_with_icon(
+                            format!("wc-rep-run-{id}"),
+                            if busy { Icon::RefreshCw } else { Icon::Wrench },
+                            if busy { "Đang chạy..." } else { "Chạy" },
+                            &theme,
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                            if this.wc_repair_busy.is_some() {
+                                return;
+                            }
+                            this.open_confirm_dialog(
+                                DialogKind::RunWindowsRepair { id },
+                                "dialog.wc_repair.title",
+                                format!("{title}\n\nLệnh: {preview}"),
+                                "dialog.wc_repair.confirm",
+                                admin,
+                                cx,
+                            );
+                        })),
+                    ),
+            );
+        }
+        col.into_any_element()
+    }
+
+    fn wc_services_tab(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let theme = *theme;
+        let busy = self.wc_services_busy;
+        let refresh_btn = widgets::loading_button(
+            "wc-svc-refresh",
+            "Quét Services",
+            "Đang tải...",
+            busy,
+            &theme,
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+            if this.wc_services_busy {
+                return;
+            }
+            this.wc_services_busy = true;
+            cx.notify();
+            cx.spawn(async move |this, cx| {
+                let rows = cx
+                    .background_executor()
+                    .spawn(async move { crate::modules::windows_care::load_services_status() })
+                    .await;
+                let _ = this.update(cx, |view, cx| {
+                    view.wc_services = rows;
+                    view.wc_services_busy = false;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }));
+
+        let svc_rec_btn = widgets::button_with_icon(
+            "wc-svc-preset-rec",
+            Icon::Check,
+            "Áp dụng đề xuất",
+            &theme,
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+            this.open_confirm_dialog(
+                DialogKind::ApplyWindowsServicePreset { recommended: true },
+                "dialog.wc_svc_preset.title",
+                "Đặt tất cả dịch vụ quản lý theo cấu hình đề xuất an toàn (kiểu WinUtil Standard)? Cần quyền Admin."
+                    .to_string(),
+                "dialog.wc_svc_preset.confirm",
+                false,
+                cx,
+            );
+        }));
+        let svc_def_btn = widgets::secondary_button(
+            "wc-svc-preset-def",
+            "Khôi phục mặc định",
+            &theme,
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+            this.open_confirm_dialog(
+                DialogKind::ApplyWindowsServicePreset { recommended: false },
+                "dialog.wc_svc_preset.title",
+                "Khôi phục tất cả dịch vụ quản lý về chế độ khởi động mặc định của Windows? Cần quyền Admin."
+                    .to_string(),
+                "dialog.wc_svc_preset.confirm",
+                false,
+                cx,
+            );
+        }));
+
+        let mut col = div().flex().flex_col().gap(px(8.)).child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme.muted)
+                        .child("Danh sách dịch vụ Windows an toàn để tối ưu (thay đổi StartupType cần quyền Admin)."),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(widgets::icon_button(
+                            "wc-open-services-msc",
+                            Icon::Settings,
+                            "Mở services.msc",
+                            &theme,
+                        ).on_click(cx.listener(|_, _: &ClickEvent, _, _| {
+                            crate::modules::windows_care::open_windows_settings("services.msc");
+                        })))
+                        .child(svc_def_btn)
+                        .child(svc_rec_btn)
+                        .child(refresh_btn),
+                ),
+        );
+
+        if self.wc_services.is_empty() {
+            for spec in crate::modules::windows_care::MANAGED_SERVICES {
+                col = col.child(
+                    widgets::card(&theme).p(px(12.)).child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.))
+                                    .child(
+                                        div()
+                                            .text_size(px(13.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme.text)
+                                            .child(format!("{} ({})", spec.display, spec.name)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .text_color(theme.muted)
+                                            .child(spec.description),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(theme.muted)
+                                    .child(format!("Đề xuất: {}", spec.recommended_start)),
+                            ),
+                    ),
+                );
+            }
+            return col.into_any_element();
+        }
+
+        for row in &self.wc_services {
+            let sname = row.spec.name;
+            let status_color = if row.status.eq_ignore_ascii_case("Running") {
+                theme.success
+            } else {
+                theme.muted
+            };
+            let mut mode_btns = div().flex().items_center().gap(px(4.));
+            for st in ["Automatic", "Manual", "Disabled"] {
+                let active = row.start_type.eq_ignore_ascii_case(st);
+                let short = match st {
+                    "Automatic" => "Auto",
+                    "Manual" => "Manual",
+                    _ => "Off",
+                };
+                mode_btns = mode_btns.child(
+                    div()
+                        .id(format!("wc-svc-{sname}-{st}"))
+                        .cursor_pointer()
+                        .px(px(8.))
+                        .py(px(4.))
+                        .text_size(px(10.))
+                        .bg(if active { theme.accent } else { theme.bg_alt })
+                        .text_color(if active {
+                            theme.on_accent
+                        } else {
+                            theme.text
+                        })
+                        .border_1()
+                        .border_color(if active { theme.accent } else { theme.border })
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                            this.open_confirm_dialog(
+                                DialogKind::ChangeWindowsService {
+                                    name: sname,
+                                    start_type: st,
+                                },
+                                "dialog.wc_service.title",
+                                format!("Chuyển dịch vụ {sname} sang chế độ {st}?"),
+                                "dialog.wc_service.confirm",
+                                st == "Disabled",
+                                cx,
+                            );
+                        }))
+                        .child(short),
+                );
+            }
+            col = col.child(
+                widgets::card(&theme)
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .p(px(12.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .min_w(px(0.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .child(
+                                        div()
+                                            .text_size(px(13.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme.text)
+                                            .child(format!("{} ({})", row.spec.display, sname)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(10.))
+                                            .text_color(status_color)
+                                            .child(row.status.clone()),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(theme.muted)
+                                    .child(format!(
+                                        "{} · Mặc định: {} · Đề xuất: {}",
+                                        row.spec.description,
+                                        row.spec.default_start,
+                                        row.spec.recommended_start
+                                    )),
+                            ),
+                    )
+                    .child(mode_btns),
+            );
+        }
+        let st_busy = self.wc_startup_busy;
+        let st_scan_btn = widgets::loading_button(
+            "wc-startup-scan",
+            "Quét Startup",
+            "Đang tải...",
+            st_busy,
+            &theme,
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+            if this.wc_startup_busy {
+                return;
+            }
+            this.wc_startup_busy = true;
+            cx.notify();
+            cx.spawn(async move |this, cx| {
+                let items = cx
+                    .background_executor()
+                    .spawn(async move { crate::modules::windows_care::load_startup_entries() })
+                    .await;
+                let _ = this.update(cx, |view, cx| {
+                    view.wc_startup = items;
+                    view.wc_startup_busy = false;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }));
+        col = col.child(
+            div()
+                .mt(px(8.))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.text)
+                        .child("Ứng dụng khởi động cùng Windows (Run)"),
+                )
+                .child(st_scan_btn),
+        );
+        for (idx, st) in self.wc_startup.iter().enumerate() {
+            let h = st.hive.clone();
+            let n = st.name.clone();
+            let is_on = st.enabled;
+            let next_on = !is_on;
+            col = col.child(
+                widgets::card(&theme)
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .p(px(10.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .min_w(px(0.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme.text)
+                                            .child(st.name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .px(px(5.))
+                                            .py(px(1.))
+                                            .text_size(px(10.))
+                                            .bg(theme.bg_alt)
+                                            .text_color(theme.muted)
+                                            .child(st.hive.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(10.))
+                                            .text_color(if is_on {
+                                                theme.success
+                                            } else {
+                                                theme.muted
+                                            })
+                                            .child(if is_on { "Đang bật" } else { "Đã tắt" }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.))
+                                    .text_color(theme.muted)
+                                    .child(widgets::truncate(&st.command, 88)),
+                            ),
+                    )
+                    .child(
+                        widgets::secondary_button(
+                            format!("wc-st-tg-{idx}"),
+                            if is_on { "Tắt" } else { "Bật" },
+                            &theme,
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                            this.wc_pending_startup_toggle = Some((h.clone(), n.clone(), next_on));
+                            this.open_confirm_dialog(
+                                DialogKind::RemoveWindowsStartup,
+                                "dialog.wc_remove_startup.title",
+                                format!(
+                                    "{} '{n}' qua StartupApproved\\Run? (Không xóa khóa Run gốc.)",
+                                    if next_on { "Bật lại" } else { "Tắt (Disable)" }
+                                ),
+                                "dialog.wc_remove_startup.confirm",
+                                false,
+                                cx,
+                            );
+                        })),
+                    ),
+            );
+        }
+        col.into_any_element()
+    }
+
+    fn wc_tweaks_tab(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let theme = *theme;
+        let make_preset_btn = |id: &'static str, preset: crate::modules::windows_care::TweakPreset, primary: bool| {
+            let label = preset.label();
+            let b = if primary {
+                widgets::button_with_icon(id, Icon::Rocket, label, &theme).into_any_element()
+            } else {
+                widgets::secondary_button(id, label, &theme).into_any_element()
+            };
+            div()
+                .id(format!("{id}-wrap"))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                    if this.wc_tweak_busy.is_some() {
+                        return;
+                    }
+                    let cmds = preset.commands();
+                    let count = cmds.len();
+                    let verb = if matches!(
+                        preset,
+                        crate::modules::windows_care::TweakPreset::RestoreDefault
+                    ) {
+                        "Hoàn tác"
+                    } else {
+                        "Áp dụng"
+                    };
+                    let preview_lines = cmds
+                        .iter()
+                        .map(|(t, _)| format!("• {t}"))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    this.open_confirm_dialog(
+                        DialogKind::RunWindowsTweakPreset { preset },
+                        "dialog.wc_preset.title",
+                        format!(
+                            "Profile '{}' sẽ {verb} {count} mục:\n\n{preview_lines}\n\n(Một số mục cần quyền Admin.)",
+                            preset.label()
+                        ),
+                        "dialog.wc_preset.confirm",
+                        matches!(
+                            preset,
+                            crate::modules::windows_care::TweakPreset::DevPerformance
+                                | crate::modules::windows_care::TweakPreset::Gaming
+                        ),
+                        cx,
+                    );
+                }))
+                .child(b)
+        };
+
+        let sel_count = self.wc_selected_tweaks.len();
+        let mut col = div().flex().flex_col().gap(px(8.)).child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme.muted)
+                        .child("Chọn nhiều tweak bằng checkbox hoặc dùng chế độ 1 nút kiểu WinUtil:"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(6.))
+                        .when(sel_count > 0, |d| {
+                            d.child(
+                                widgets::secondary_button(
+                                    "wc-tw-sel-rev",
+                                    format!("Hoàn tác ({sel_count})"),
+                                    &theme,
+                                )
+                                .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                    let n = this.wc_selected_tweaks.len();
+                                    this.open_confirm_dialog(
+                                        DialogKind::RunSelectedWindowsTweaks { revert: true },
+                                        "dialog.wc_tweak.title",
+                                        format!("Hoàn tác {n} mục tweak đã tích chọn?"),
+                                        "dialog.wc_tweak.confirm",
+                                        false,
+                                        cx,
+                                    );
+                                })),
+                            )
+                            .child(
+                                widgets::button_with_icon(
+                                    "wc-tw-sel-app",
+                                    Icon::Check,
+                                    format!("Áp dụng ({sel_count})"),
+                                    &theme,
+                                )
+                                .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                    let n = this.wc_selected_tweaks.len();
+                                    this.open_confirm_dialog(
+                                        DialogKind::RunSelectedWindowsTweaks { revert: false },
+                                        "dialog.wc_tweak.title",
+                                        format!("Áp dụng {n} mục tweak đã tích chọn? (Một số mục cần quyền Admin.)"),
+                                        "dialog.wc_tweak.confirm",
+                                        true,
+                                        cx,
+                                    );
+                                })),
+                            )
+                        })
+                        .child(widgets::loading_icon_button(
+                            "wc-tw-scan-state",
+                            Icon::Search,
+                            "Quét trạng thái registry thực tế",
+                            self.wc_tweak_states_busy,
+                            &theme,
+                        ).on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                            if this.wc_tweak_states_busy {
+                                return;
+                            }
+                            this.wc_tweak_states_busy = true;
+                            cx.notify();
+                            cx.spawn(async move |this, cx| {
+                                let states = cx
+                                    .background_executor()
+                                    .spawn(async move {
+                                        crate::modules::windows_care::load_tweak_states()
+                                    })
+                                    .await;
+                                let _ = this.update(cx, |view, cx| {
+                                    view.wc_tweak_states = states;
+                                    view.wc_tweak_states_busy = false;
+                                    cx.notify();
+                                });
+                            })
+                            .detach();
+                        })))
+                        .child(make_preset_btn(
+                            "wc-tw-pre-std",
+                            crate::modules::windows_care::TweakPreset::Standard,
+                            sel_count == 0,
+                        ))
+                        .child(make_preset_btn(
+                            "wc-tw-pre-ent",
+                            crate::modules::windows_care::TweakPreset::Enterprise,
+                            false,
+                        ))
+                        .child(make_preset_btn(
+                            "wc-tw-pre-game",
+                            crate::modules::windows_care::TweakPreset::Gaming,
+                            false,
+                        ))
+                        .child(make_preset_btn(
+                            "wc-tw-pre-dev",
+                            crate::modules::windows_care::TweakPreset::DevPerformance,
+                            false,
+                        ))
+                        .child(make_preset_btn(
+                            "wc-tw-pre-def",
+                            crate::modules::windows_care::TweakPreset::RestoreDefault,
+                            false,
+                        )),
+                ),
+        );
+
+        let make_power_btn = |id: &'static str, label: &'static str, kind: &'static str, minutes: u32, desc: String| {
+            widgets::secondary_button(id, label, &theme).on_click(cx.listener(
+                move |this, _: &ClickEvent, _window, cx| {
+                    let res = crate::modules::windows_care::set_power_timeout_ac(kind, minutes);
+                    let ts = crate::modules::license_center::utc_now_iso8601();
+                    match res {
+                        Ok(()) => {
+                            let msg = format!("Đã đặt {desc}");
+                            let entry = crate::modules::windows_care::WcActionLog {
+                                timestamp: ts,
+                                title: msg.clone(),
+                                ok: true,
+                                detail: format!("powercfg /change {kind} {minutes}"),
+                            };
+                            crate::modules::windows_care::append_wc_history_log(
+                                this.paths.as_ref().map(|p| p.data.as_path()),
+                                &entry,
+                            );
+                            this.wc_history.insert(0, entry);
+                            this.wc_history.truncate(60);
+                            this.push_toast(ToastKind::Success, msg);
+                        }
+                        Err(err) => {
+                            let entry = crate::modules::windows_care::WcActionLog {
+                                timestamp: ts,
+                                title: format!("Đặt {desc}"),
+                                ok: false,
+                                detail: err.clone(),
+                            };
+                            crate::modules::windows_care::append_wc_history_log(
+                                this.paths.as_ref().map(|p| p.data.as_path()),
+                                &entry,
+                            );
+                            this.wc_history.insert(0, entry);
+                            this.wc_history.truncate(60);
+                            this.push_toast(ToastKind::Danger, err);
+                        }
+                    }
+                    cx.notify();
+                },
+            ))
+        };
+
+        let pagefile_summary = match &self.wc_pagefile {
+            None => "Bấm 'Quét RAM ảo' để xem pagefile.sys hiện tại.".to_string(),
+            Some(list) if list.is_empty() => "Không phát hiện pagefile.sys đang hoạt động (có thể đã tắt).".to_string(),
+            Some(list) => list
+                .iter()
+                .map(|p| {
+                    let mode = if p.auto_managed { "Tự động" } else { "Thủ công" };
+                    format!(
+                        "{}: cấp {} MB · đang dùng {} MB · đỉnh {} MB ({mode})",
+                        p.name, p.allocated_mb, p.current_mb, p.peak_mb
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("  |  "),
+        };
+
+        col = col.child(
+            widgets::card(&theme)
+                .flex_col()
+                .gap(px(8.))
+                .p(px(12.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.text)
+                                .child("Nguồn, Màn hình & Bộ nhớ ảo (PC / Desktop)"),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(
+                                    widgets::secondary_loading_button(
+                                        "wc-pf-scan",
+                                        "Quét RAM ảo",
+                                        "Đang quét...",
+                                        self.wc_pagefile_busy,
+                                        &theme,
+                                    )
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                        if this.wc_pagefile_busy {
+                                            return;
+                                        }
+                                        this.wc_pagefile_busy = true;
+                                        cx.notify();
+                                        cx.spawn(async move |this, cx| {
+                                            let info = cx
+                                                .background_executor()
+                                                .spawn(async move {
+                                                    crate::modules::windows_care::query_pagefile_info()
+                                                })
+                                                .await;
+                                            let _ = this.update(cx, |view, cx| {
+                                                view.wc_pagefile = Some(info);
+                                                view.wc_pagefile_busy = false;
+                                                cx.notify();
+                                            });
+                                        })
+                                        .detach();
+                                    })),
+                                )
+                                .child(
+                                    widgets::secondary_button(
+                                        "wc-open-perf",
+                                        "Performance Options",
+                                        &theme,
+                                    )
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                        if let Err(err) =
+                                            crate::modules::windows_care::open_system_tool(
+                                                "performance",
+                                            )
+                                        {
+                                            this.push_toast(ToastKind::Danger, err);
+                                            cx.notify();
+                                        }
+                                    })),
+                                )
+                                .child(
+                                    widgets::secondary_button(
+                                        "wc-open-power",
+                                        "Power Options",
+                                        &theme,
+                                    )
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                        if let Err(err) =
+                                            crate::modules::windows_care::open_system_tool("power")
+                                        {
+                                            this.push_toast(ToastKind::Danger, err);
+                                            cx.notify();
+                                        }
+                                    })),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(12.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(theme.muted)
+                                        .child("Tắt màn hình (AC):"),
+                                )
+                                .child(make_power_btn(
+                                    "wc-pwr-mon-10",
+                                    "10p",
+                                    "monitor-timeout-ac",
+                                    10,
+                                    "tắt màn hình sau 10 phút".into(),
+                                ))
+                                .child(make_power_btn(
+                                    "wc-pwr-mon-30",
+                                    "30p",
+                                    "monitor-timeout-ac",
+                                    30,
+                                    "tắt màn hình sau 30 phút".into(),
+                                ))
+                                .child(make_power_btn(
+                                    "wc-pwr-mon-0",
+                                    "Không tắt",
+                                    "monitor-timeout-ac",
+                                    0,
+                                    "không tự tắt màn hình".into(),
+                                )),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(theme.muted)
+                                        .child("Ngủ / Sleep (AC):"),
+                                )
+                                .child(make_power_btn(
+                                    "wc-pwr-slp-30",
+                                    "30p",
+                                    "standby-timeout-ac",
+                                    30,
+                                    "ngủ sau 30 phút".into(),
+                                ))
+                                .child(make_power_btn(
+                                    "wc-pwr-slp-60",
+                                    "60p",
+                                    "standby-timeout-ac",
+                                    60,
+                                    "ngủ sau 60 phút".into(),
+                                ))
+                                .child(make_power_btn(
+                                    "wc-pwr-slp-0",
+                                    "Không ngủ",
+                                    "standby-timeout-ac",
+                                    0,
+                                    "không tự ngủ (PC/Desktop)".into(),
+                                )),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(theme.muted)
+                        .child(pagefile_summary),
+                ),
+        );
+        for spec in crate::modules::windows_care::TWEAK_CATALOG {
+            let busy = self.wc_tweak_busy == Some(spec.id);
+            let id = spec.id;
+            let title = spec.title;
+            let apply_cmd = spec.apply_cmd;
+            let revert_cmd = spec.revert_cmd;
+            let admin = spec.requires_admin;
+            col = col.child(
+                widgets::card(&theme)
+                    .flex_col()
+                    .gap(px(8.))
+                    .p(px(12.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(10.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(10.))
+                                    .min_w(px(0.))
+                                    .child(
+                                        widgets::checkbox(
+                                            format!("wc-tw-chk-{id}"),
+                                            self.wc_selected_tweaks.contains(id),
+                                            false,
+                                            title,
+                                            &theme,
+                                        )
+                                        .on_click(cx.listener(
+                                            move |this, checked: &bool, _window, cx| {
+                                                if *checked {
+                                                    this.wc_selected_tweaks.insert(id);
+                                                } else {
+                                                    this.wc_selected_tweaks.remove(id);
+                                                }
+                                                cx.notify();
+                                            },
+                                        )),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(2.))
+                                            .min_w(px(0.))
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(8.))
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(13.))
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(theme.text)
+                                                            .child(title),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .px(px(6.))
+                                                            .py(px(1.))
+                                                            .text_size(px(10.))
+                                                            .bg(theme.bg_alt)
+                                                            .text_color(theme.muted)
+                                                            .child(spec.category),
+                                                    )
+                                                    .when_some(
+                                                        self.wc_tweak_states.get(id).copied(),
+                                                        |d, is_on| {
+                                                            d.child(
+                                                                div()
+                                                                    .px(px(6.))
+                                                                    .py(px(1.))
+                                                                    .text_size(px(10.))
+                                                                    .bg(theme.bg_alt)
+                                                                    .text_color(if is_on {
+                                                                        theme.success
+                                                                    } else {
+                                                                        theme.muted
+                                                                    })
+                                                                    .child(if is_on {
+                                                                        "Đang bật"
+                                                                    } else {
+                                                                        "Chưa bật"
+                                                                    }),
+                                                            )
+                                                        },
+                                                    )
+                                                    .when(admin, |d| {
+                                                        d.child(
+                                                            div()
+                                                                .text_size(px(10.))
+                                                                .text_color(theme.warning)
+                                                                .child("Admin"),
+                                                        )
+                                                    }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.))
+                                                    .text_color(theme.muted)
+                                                    .child(spec.description),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(
+                                        widgets::secondary_button(
+                                            format!("wc-tw-rev-{id}"),
+                                            "Hoàn tác",
+                                            &theme,
+                                        )
+                                        .on_click(cx.listener(
+                                            move |this, _: &ClickEvent, _window, cx| {
+                                                if this.wc_tweak_busy.is_some() {
+                                                    return;
+                                                }
+                                                this.open_confirm_dialog(
+                                                    DialogKind::RunWindowsTweak {
+                                                        id,
+                                                        revert: true,
+                                                    },
+                                                    "dialog.wc_tweak.title",
+                                                    format!("Hoàn tác: {title}\n\nLệnh: {revert_cmd}"),
+                                                    "dialog.wc_tweak.confirm",
+                                                    false,
+                                                    cx,
+                                                );
+                                            },
+                                        )),
+                                    )
+                                    .child(
+                                        widgets::button_with_icon(
+                                            format!("wc-tw-app-{id}"),
+                                            if busy { Icon::RefreshCw } else { Icon::Check },
+                                            if busy { "Đang chạy..." } else { "Áp dụng" },
+                                            &theme,
+                                        )
+                                        .on_click(cx.listener(
+                                            move |this, _: &ClickEvent, _window, cx| {
+                                                if this.wc_tweak_busy.is_some() {
+                                                    return;
+                                                }
+                                                this.open_confirm_dialog(
+                                                    DialogKind::RunWindowsTweak {
+                                                        id,
+                                                        revert: false,
+                                                    },
+                                                    "dialog.wc_tweak.title",
+                                                    format!("Áp dụng: {title}\n\nLệnh: {apply_cmd}"),
+                                                    "dialog.wc_tweak.confirm",
+                                                    admin,
+                                                    cx,
+                                                );
+                                            },
+                                        )),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.))
+                            .text_color(theme.accent)
+                            .child(widgets::truncate(apply_cmd, 110)),
+                    ),
+            );
+        }
+        div()
+            .relative()
+            .w_full()
+            .child(col)
+            .when(
+                matches!(self.wc_tweak_busy, Some("PRESET") | Some("BATCH")),
+                |d| {
+                    d.child(widgets::scoped_loading_overlay(
+                        "Đang áp dụng các mục tối ưu... Bạn vẫn có thể chuyển sang module khác.",
+                        &theme,
+                    ))
+                },
+            )
+            .into_any_element()
+    }
+
+    fn wc_safety_tab(
+        &mut self,
+        quick_launch: AnyElement,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = *theme;
+        let rp_busy = self.wc_restore_point_busy;
+        let restore_card = widgets::card(&theme)
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .p(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.text)
+                            .child("System Restore Point"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(theme.muted)
+                            .child("Nên tạo điểm khôi phục trước khi chỉnh Services / Registry / Windows Update."),
+                    ),
+            )
+            .child(
+                widgets::loading_button(
+                    "wc-create-rp",
+                    "Tạo Restore Point",
+                    "Đang tạo...",
+                    rp_busy,
+                    &theme,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                    if this.wc_restore_point_busy {
+                        return;
+                    }
+                    this.open_confirm_dialog(
+                        DialogKind::CreateRestorePoint,
+                        "dialog.wc_restore_point.title",
+                        crate::i18n::t(this.settings.language, "dialog.wc_restore_point.body")
+                            .to_string(),
+                        "dialog.wc_restore_point.confirm",
+                        false,
+                        cx,
+                    );
+                })),
+            );
+
+        let wg_count = self.wc_selected_winget.len();
+        let wg_busy = self.wc_winget_busy;
+        let mut winget_card = widgets::card(&theme)
+            .flex_col()
+            .gap(px(8.))
+            .p(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.text)
+                            .child("Cài đặt nhanh phần mềm (winget)"),
+                    )
+                    .child(
+                        widgets::loading_button(
+                            "wc-winget-install",
+                            format!("Cài đã chọn ({wg_count})"),
+                            "Đang cài...",
+                            wg_busy,
+                            &theme,
+                        )
+                        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                            if this.wc_winget_busy {
+                                return;
+                            }
+                            if this.wc_selected_winget.is_empty() {
+                                this.showcase_toast(
+                                    ToastKind::Info,
+                                    "Hãy tích chọn ít nhất 1 phần mềm.",
+                                    cx,
+                                );
+                                return;
+                            }
+                            let names = this
+                                .wc_selected_winget
+                                .iter()
+                                .copied()
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            this.open_confirm_dialog(
+                                DialogKind::InstallSelectedWinget,
+                                "dialog.wc_winget.title",
+                                format!("Cài qua winget:\n{names}"),
+                                "dialog.wc_winget.confirm",
+                                false,
+                                cx,
+                            );
+                        })),
+                    ),
+            );
+
+        let mut grid = div().flex().flex_wrap().gap(px(8.));
+        for app in crate::modules::windows_care::WINGET_CATALOG {
+            let id = app.id;
+            let checked = self.wc_selected_winget.contains(id);
+            grid = grid.child(
+                div()
+                    .px(px(10.))
+                    .py(px(6.))
+                    .border_1()
+                    .border_color(if checked { theme.accent } else { theme.border })
+                    .bg(theme.bg_alt)
+                    .child(
+                        widgets::checkbox(
+                            format!("wc-wg-{id}"),
+                            checked,
+                            false,
+                            app.name,
+                            &theme,
+                        )
+                        .label(format!("{} ({})", app.name, app.category))
+                        .on_click(cx.listener(move |this, is_on: &bool, _window, cx| {
+                            if *is_on {
+                                this.wc_selected_winget.insert(id);
+                            } else {
+                                this.wc_selected_winget.remove(id);
+                            }
+                            cx.notify();
+                        })),
+                    ),
+            );
+        }
+        winget_card = winget_card.child(grid);
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(14.))
+            .child(restore_card)
+            .child(winget_card)
+            .child(quick_launch)
+            .into_any_element()
+    }
+
+    fn ensure_td_worker(&mut self) -> &crate::modules::telegram_drive::TdWorkerHandle {
+        self.td_worker
+            .get_or_insert_with(crate::modules::telegram_drive::TdWorkerHandle::spawn_lazy)
+    }
+
+    fn telegram_drive_screen(&mut self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = *theme;
+        let lang = self.settings.language;
+        let meta = crate::modules::module_meta(crate::modules::ModuleId::TelegramDrive);
+        let auth_state = self.td_snapshot.auth_state.clone();
+        let has_session = crate::modules::telegram_drive::TelegramDriveConfig::has_saved_session(
+            self.paths.as_ref().map(|p| p.data.as_path()),
+        );
+        let busy = self.td_busy;
+
+        let (status_label, status_color) = match &auth_state {
+            crate::modules::telegram_drive::TdAuthState::Disconnected => {
+                if self.td_worker.is_none() {
+                    ("Chưa khởi tạo (lazy-load)".to_string(), theme.muted)
+                } else {
+                    ("Chưa đăng nhập".to_string(), theme.warning)
+                }
+            }
+            crate::modules::telegram_drive::TdAuthState::AwaitingCode { phone } => {
+                (format!("Chờ mã OTP ({phone})"), theme.accent)
+            }
+            crate::modules::telegram_drive::TdAuthState::AwaitingPassword { .. } => {
+                ("Chờ mật khẩu 2FA".to_string(), theme.accent)
+            }
+            crate::modules::telegram_drive::TdAuthState::SignedIn { user_display } => {
+                (format!("Đã đăng nhập: {user_display}"), theme.success)
+            }
+        };
+
+        let header_actions = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .when(
+                matches!(
+                    auth_state,
+                    crate::modules::telegram_drive::TdAuthState::SignedIn { .. }
+                ),
+                |d| {
+                    d.child(
+                        widgets::loading_button(
+                            "td-upload-file",
+                            "Upload file",
+                            "Đang xử lý...",
+                            busy,
+                            &theme,
+                        )
+                        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                            if this.td_busy {
+                                return;
+                            }
+                            let fid = this.td_snapshot.selected_folder_id;
+                            let rx = cx.prompt_for_paths(PathPromptOptions {
+                                files: true,
+                                directories: false,
+                                multiple: true,
+                                prompt: Some("Chọn tệp upload lên Telegram Drive".into()),
+                            });
+                            cx.spawn(async move |this, cx| {
+                                let Ok(Ok(Some(paths))) = rx.await else {
+                                    return;
+                                };
+                                if paths.is_empty() {
+                                    return;
+                                }
+                                let _ = this.update(cx, |view, cx| {
+                                    if let Some(w) = &view.td_worker {
+                                        view.td_busy = true;
+                                        let _ = w.send(
+                                            crate::modules::telegram_drive::TdCmd::UploadFiles {
+                                                folder_id: fid,
+                                                paths,
+                                            },
+                                        );
+                                        cx.notify();
+                                    }
+                                });
+                            })
+                            .detach();
+                        })),
+                    )
+                    .child(
+                        widgets::icon_button(
+                            "td-refresh-folders",
+                            Icon::RefreshCw,
+                            "Tải lại Folders & Files",
+                            &theme,
+                        )
+                        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                            if let Some(w) = &this.td_worker {
+                                this.td_busy = true;
+                                let _ = w.send(crate::modules::telegram_drive::TdCmd::LoadFolders);
+                                cx.notify();
+                            }
+                        })),
+                    )
+                    .child(
+                        widgets::secondary_button("td-signout", "Đăng xuất", &theme).on_click(
+                            cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                if let Some(paths) = &this.paths {
+                                    let sp = crate::modules::telegram_drive::TelegramDriveConfig::session_path(&paths.data);
+                                    let w = this.ensure_td_worker();
+                                    let _ = w.send(crate::modules::telegram_drive::TdCmd::SignOut {
+                                        session_path: sp,
+                                        clear_keyring: false,
+                                    });
+                                }
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                },
+            )
+            .into_any_element();
+
+        let strip = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .px(px(12.))
+            .py(px(8.))
+            .bg(theme.surface)
+            .border_1()
+            .border_color(theme.border)
+            .rounded(theme.r(8.))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(14.))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(status_color)
+                            .child(status_label),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(theme.muted)
+                            .child(format!(
+                                "Session: {}",
+                                if has_session { "Đã lưu" } else { "Chưa có" }
+                            )),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(theme.accent)
+                            .child(format!(
+                                "{} folders · {} files",
+                                self.td_snapshot.folders.len(),
+                                self.td_snapshot.files.len()
+                            )),
+                    )
+                    .when_some(self.td_transfer_status.clone(), |d, st| {
+                        d.child(
+                            div()
+                                .text_size(px(11.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.accent)
+                                .child(st),
+                        )
+                    }),
+            );
+
+        let mut content = div().flex().flex_col().gap(px(10.));
+        if let Some(msg) = &self.td_snapshot.last_error {
+            content = content.child(
+                widgets::card(&theme).p(px(10.)).child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(theme.warning)
+                        .child(msg.clone()),
+                ),
+            );
+        }
+
+        match auth_state {
+            crate::modules::telegram_drive::TdAuthState::Disconnected => {
+                let mut auth_card = widgets::card(&theme)
+                    .flex_col()
+                    .gap(px(8.))
+                    .p(px(14.))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(theme.muted)
+                            .child("Kết nối MTProto trực tiếp (thuần Rust, không WebView, không quảng cáo). Module chỉ khởi chạy worker nền khi bạn bấm kết nối."),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(px(8.))
+                            .child(div().w(px(160.)).child(self.td_api_id_input.clone()))
+                            .child(div().flex_1().min_w(px(220.)).child(self.td_api_hash_input.clone())),
+                    )
+                    .child(self.td_phone_input.clone());
+
+                let mut btns = div().flex().flex_wrap().items_center().gap(px(8.));
+                if has_session {
+                    btns = btns.child(
+                        widgets::button_with_icon(
+                            "td-connect-session",
+                            if busy { Icon::RefreshCw } else { Icon::ShieldCheck },
+                            if busy { "Đang kết nối..." } else { "Kết nối session cũ" },
+                            &theme,
+                        )
+                        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                            if this.td_busy {
+                                return;
+                            }
+                            let Ok(api_id) = this.td_api_id_input.read(cx).content().trim().parse::<i32>() else {
+                                this.showcase_toast(ToastKind::Danger, "API ID phải là số nguyên.", cx);
+                                return;
+                            };
+                            let typed_hash = this.td_api_hash_input.read(cx).content().trim().to_string();
+                            let api_hash = if !typed_hash.is_empty() {
+                                let _ = crate::modules::telegram_drive::save_api_hash_keyring(&typed_hash);
+                                typed_hash
+                            } else if let Some(saved) = crate::modules::telegram_drive::load_api_hash_keyring() {
+                                saved
+                            } else {
+                                this.showcase_toast(ToastKind::Danger, "Nhập API Hash lần đầu để lưu vào Credential Manager.", cx);
+                                return;
+                            };
+                            let Some(paths) = this.paths.clone() else { return; };
+                            let sp = crate::modules::telegram_drive::TelegramDriveConfig::session_path(&paths.data);
+                            this.td_busy = true;
+                            let w = this.ensure_td_worker();
+                            let _ = w.send(crate::modules::telegram_drive::TdCmd::ConnectExisting {
+                                api_id,
+                                api_hash,
+                                session_path: sp,
+                            });
+                            cx.notify();
+                        })),
+                    );
+                }
+                btns = btns.child(
+                    widgets::secondary_button(
+                        "td-request-code",
+                        if busy { "Đang gửi..." } else { "Gửi mã OTP" },
+                        &theme,
+                    )
+                    .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                        if this.td_busy {
+                            return;
+                        }
+                        let api_id_str = this.td_api_id_input.read(cx).content().trim().to_string();
+                        let Ok(api_id) = api_id_str.parse::<i32>() else {
+                            this.showcase_toast(ToastKind::Danger, "API ID phải là số nguyên (từ my.telegram.org).", cx);
+                            return;
+                        };
+                        let typed_hash = this.td_api_hash_input.read(cx).content().trim().to_string();
+                        let api_hash = if !typed_hash.is_empty() {
+                            if let Err(err) = crate::modules::telegram_drive::save_api_hash_keyring(&typed_hash) {
+                                this.showcase_toast(ToastKind::Danger, err, cx);
+                                return;
+                            }
+                            typed_hash
+                        } else if let Some(saved) = crate::modules::telegram_drive::load_api_hash_keyring() {
+                            saved
+                        } else {
+                            this.showcase_toast(ToastKind::Danger, "Nhập API Hash.", cx);
+                            return;
+                        };
+                        let phone = this.td_phone_input.read(cx).content().trim().to_string();
+                        if phone.is_empty() {
+                            this.showcase_toast(ToastKind::Danger, "Nhập số điện thoại (+84...).", cx);
+                            return;
+                        }
+                        this.td_config.api_id = api_id_str;
+                        this.td_config.phone = phone.clone();
+                        if let Some(paths) = &this.paths {
+                            let _ = this.td_config.save(&paths.data);
+                            let sp = crate::modules::telegram_drive::TelegramDriveConfig::session_path(&paths.data);
+                            this.td_busy = true;
+                            let w = this.ensure_td_worker();
+                            let _ = w.send(crate::modules::telegram_drive::TdCmd::RequestCode {
+                                api_id,
+                                api_hash,
+                                phone,
+                                session_path: sp,
+                            });
+                        }
+                        cx.notify();
+                    })),
+                );
+                auth_card = auth_card.child(btns);
+                content = content.child(auth_card);
+            }
+            crate::modules::telegram_drive::TdAuthState::AwaitingCode { .. } => {
+                content = content.child(
+                    widgets::card(&theme)
+                        .flex_col()
+                        .gap(px(8.))
+                        .p(px(14.))
+                        .child(self.td_code_input.clone())
+                        .child(
+                            widgets::button_with_icon("td-submit-code", Icon::Check, "Xác nhận mã OTP", &theme)
+                                .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                    let code = this.td_code_input.read(cx).content().trim().to_string();
+                                    if code.is_empty() {
+                                        return;
+                                    }
+                                    if let Some(w) = &this.td_worker {
+                                        this.td_busy = true;
+                                        let _ = w.send(crate::modules::telegram_drive::TdCmd::SubmitCode { code });
+                                        cx.notify();
+                                    }
+                                })),
+                        ),
+                );
+            }
+            crate::modules::telegram_drive::TdAuthState::AwaitingPassword { hint } => {
+                content = content.child(
+                    widgets::card(&theme)
+                        .flex_col()
+                        .gap(px(8.))
+                        .p(px(14.))
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(theme.muted)
+                                .child(if hint.is_empty() {
+                                    "Tài khoản bật 2FA. Nhập mật khẩu đám mây Telegram:".to_string()
+                                } else {
+                                    format!("Gợi ý 2FA: {hint}")
+                                }),
+                        )
+                        .child(self.td_password_input.clone())
+                        .child(
+                            widgets::button_with_icon("td-submit-pw", Icon::Lock, "Đăng nhập 2FA", &theme)
+                                .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                    let password = this.td_password_input.read(cx).content().to_string();
+                                    if let Some(w) = &this.td_worker {
+                                        this.td_busy = true;
+                                        let _ = w.send(crate::modules::telegram_drive::TdCmd::SubmitPassword { password });
+                                        cx.notify();
+                                    }
+                                })),
+                        ),
+                );
+            }
+            crate::modules::telegram_drive::TdAuthState::SignedIn { .. } => {
+                let mut frow = div().flex().flex_wrap().gap(px(6.));
+                for f in &self.td_snapshot.folders {
+                    let fid = f.id;
+                    let active = self.td_snapshot.selected_folder_id == Some(fid)
+                        || (self.td_snapshot.selected_folder_id.is_none() && f.is_saved_messages);
+                    frow = frow.child(
+                        div()
+                            .id(format!("td-folder-{fid}"))
+                            .cursor_pointer()
+                            .px(px(10.))
+                            .py(px(5.))
+                            .text_size(px(11.))
+                            .bg(if active { theme.accent } else { theme.bg_alt })
+                            .text_color(if active { theme.on_accent } else { theme.text })
+                            .border_1()
+                            .border_color(if active { theme.accent } else { theme.border })
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                if let Some(w) = &this.td_worker {
+                                    this.td_busy = true;
+                                    this.td_snapshot.selected_folder_id = Some(fid);
+                                    let _ = w.send(crate::modules::telegram_drive::TdCmd::LoadFiles {
+                                        folder_id: Some(fid),
+                                        limit: 50,
+                                    });
+                                    cx.notify();
+                                }
+                            }))
+                            .child(f.name.clone()),
+                    );
+                }
+                content = content.child(frow);
+                content = content.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(div().flex_1().min_w(px(200.)).child(self.td_search_input.clone()))
+                        .child(
+                            div()
+                                .w(px(220.))
+                                .child(self.td_new_folder_input.clone()),
+                        )
+                        .child(
+                            widgets::secondary_button("td-create-folder", "Tạo folder", &theme)
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    let title = this
+                                        .td_new_folder_input
+                                        .read(cx)
+                                        .content()
+                                        .trim()
+                                        .to_string();
+                                    if title.is_empty() {
+                                        this.showcase_toast(
+                                            ToastKind::Warning,
+                                            "Nhập tên folder mới.",
+                                            cx,
+                                        );
+                                        return;
+                                    }
+                                    if let Some(w) = &this.td_worker {
+                                        this.td_busy = true;
+                                        let _ = w.send(
+                                            crate::modules::telegram_drive::TdCmd::CreateFolder {
+                                                title,
+                                            },
+                                        );
+                                        this.td_new_folder_input
+                                            .update(cx, |i, cx| i.clear(window, cx));
+                                        cx.notify();
+                                    }
+                                })),
+                        ),
+                );
+
+                let filter_q = self.td_search_input.read(cx).content().trim().to_lowercase();
+                let visible_files: Vec<_> = self
+                    .td_snapshot
+                    .files
+                    .iter()
+                    .filter(|f| filter_q.is_empty() || f.name.to_lowercase().contains(&filter_q))
+                    .cloned()
+                    .collect();
+
+                if visible_files.is_empty() {
+                    content = content.child(
+                        widgets::card(&theme).p(px(14.)).child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(theme.muted)
+                                .child("Chưa có tệp media/tài liệu phù hợp trong thư mục này."),
+                        ),
+                    );
+                } else {
+                    for f in visible_files {
+                        let msg_id = f.id;
+                        let fname = f.name.clone();
+                        let fname_copy = f.name.clone();
+                        let fname_dl = f.name.clone();
+                        let fname_del = f.name.clone();
+                        let is_open = self.td_open_menu == Some(msg_id);
+
+                        let more_btn = widgets::icon_button(
+                            format!("td-more-{msg_id}"),
+                            Icon::Ellipsis,
+                            "Thao tác",
+                            &theme,
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                            if this.td_open_menu == Some(msg_id) && this.td_menu_pos.is_none() {
+                                this.td_open_menu = None;
+                            } else {
+                                this.td_open_menu = Some(msg_id);
+                            }
+                            this.td_menu_pos = None;
+                            this.app_mgr_open_menu = None;
+                            this.dm_open_menu = None;
+                            this.wc_open_menu = None;
+                            this.lic_open_menu = None;
+                            cx.notify();
+                        }));
+
+                        let mut more_wrap = div().relative().child(more_btn);
+                        if is_open {
+                            let panel = div()
+                                .w(px(200.))
+                                .p(px(4.))
+                                .bg(theme.surface)
+                                .border_1()
+                                .border_color(theme.border_strong)
+                                .rounded(theme.r(8.))
+                                .when(theme.shadows_enabled, |s| s.shadow_lg())
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(crate::components::dropdown_menu::menu_item(
+                                    format!("td-dl-{msg_id}"),
+                                    "Tải về máy...",
+                                    theme.accent,
+                                    &theme,
+                                    cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                        this.td_open_menu = None;
+                                        this.td_menu_pos = None;
+                                        let fid = this.td_snapshot.selected_folder_id;
+                                        let suggested = fname_dl.clone();
+                                        let dir = std::env::var_os("USERPROFILE")
+                                            .map(|h| std::path::PathBuf::from(h).join("Downloads"))
+                                            .unwrap_or_else(std::env::temp_dir);
+                                        let rx = cx.prompt_for_new_path(&dir, Some(&suggested));
+                                        cx.spawn(async move |this, cx| {
+                                            let Ok(Ok(Some(dest))) = rx.await else {
+                                                return;
+                                            };
+                                            let _ = this.update(cx, |view, cx| {
+                                                if let Some(w) = &view.td_worker {
+                                                    view.td_busy = true;
+                                                    let _ = w.send(
+                                                        crate::modules::telegram_drive::TdCmd::DownloadFile {
+                                                            folder_id: fid,
+                                                            message_id: msg_id,
+                                                            dest_path: dest,
+                                                        },
+                                                    );
+                                                    cx.notify();
+                                                }
+                                            });
+                                        })
+                                        .detach();
+                                    }),
+                                ))
+                                .child(crate::components::dropdown_menu::menu_item(
+                                    format!("td-cp-{msg_id}"),
+                                    "Sao chép tên tệp",
+                                    theme.text,
+                                    &theme,
+                                    cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                        this.td_open_menu = None;
+                                        this.td_menu_pos = None;
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            fname_copy.clone(),
+                                        ));
+                                        this.showcase_toast(
+                                            ToastKind::Info,
+                                            "Đã sao chép tên tệp.",
+                                            cx,
+                                        );
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(crate::components::dropdown_menu::menu_item(
+                                    format!("td-rm-{msg_id}"),
+                                    "Xóa trên Telegram",
+                                    theme.danger,
+                                    &theme,
+                                    cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                        this.td_open_menu = None;
+                                        this.td_menu_pos = None;
+                                        this.open_confirm_dialog(
+                                            DialogKind::DeleteTelegramFile { message_id: msg_id },
+                                            "dialog.td_delete_file.title",
+                                            format!(
+                                                "Xóa tệp '{fname_del}' (Message ID {msg_id}) trên Telegram? Không thể hoàn tác."
+                                            ),
+                                            "dialog.td_delete_file.confirm",
+                                            true,
+                                            cx,
+                                        );
+                                    }),
+                                ));
+                            more_wrap = more_wrap.child(
+                                deferred(
+                                    crate::components::dropdown_menu::anchored_at(self.td_menu_pos)
+                                        .child(panel),
+                                )
+                                .with_priority(800),
+                            );
+                        }
+
+                        content = content.child(
+                            widgets::card(&theme)
+                                .id(format!("td-row-{msg_id}"))
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(12.))
+                                .p(px(10.))
+                                .on_mouse_down(
+                                    MouseButton::Right,
+                                    cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
+                                        this.td_open_menu = Some(msg_id);
+                                        this.td_menu_pos = Some(event.position);
+                                        this.app_mgr_open_menu = None;
+                                        this.app_mgr_menu_pos = None;
+                                        this.dm_open_menu = None;
+                                        this.dm_menu_pos = None;
+                                        this.wc_open_menu = None;
+                                        this.wc_menu_pos = None;
+                                        this.lic_open_menu = None;
+                                        this.lic_menu_pos = None;
+                                        cx.stop_propagation();
+                                        cx.notify();
+                                    }),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.))
+                                        .min_w(px(0.))
+                                        .child(
+                                            div()
+                                                .text_size(px(12.))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(theme.text)
+                                                .child(widgets::truncate(&fname, 78)),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(10.))
+                                                .text_color(theme.muted)
+                                                .child(format!("Message ID: {msg_id}")),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .child(
+                                            div()
+                                                .text_size(px(11.))
+                                                .text_color(theme.accent)
+                                                .child(crate::modules::windows_care::format_bytes(
+                                                    f.size_bytes,
+                                                    false,
+                                                )),
+                                        )
+                                        .child(more_wrap),
+                                ),
+                        );
+                    }
+                }
+            }
+        }
+
+        let td_max_h = (self.viewport_height - 235.0).max(240.0);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(crate::components::page_header::render(
+                crate::i18n::t(lang, meta.nav_i18n_key),
+                Some(crate::i18n::t(lang, meta.description_i18n_key).into()),
+                &theme,
+                Some(header_actions),
+            ))
+            .child(strip)
+            .child(
+                div()
+                    .id("td-scroll-body")
+                    .w_full()
+                    .max_h(px(td_max_h))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .pr(px(4.))
+                    .child(content),
             )
     }
 
@@ -8436,10 +11756,11 @@ impl AppView {
         } else {
             crate::i18n::t(lang, "common.refresh")
         };
-        let refresh_btn = widgets::icon_button(
+        let refresh_btn = widgets::loading_icon_button(
             "license-refresh",
             Icon::RefreshCw,
             refresh_label,
+            self.license_refresh_busy,
             &theme,
         )
         .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
@@ -12968,6 +16289,7 @@ impl AppView {
             }
             SlideoverKind::DataManagerConfig => self.data_manager_config_slideover_body(theme, cx),
             SlideoverKind::WindowsCareConfig => self.windows_care_config_slideover_body(theme),
+            SlideoverKind::WindowsCareHistory => self.windows_care_history_slideover_body(theme),
             SlideoverKind::LicenseCenterConfig => self.license_center_config_slideover_body(theme, cx),
         }
     }
@@ -13952,7 +17274,7 @@ impl AppView {
                                     cx,
                                 );
                             } else {
-                                let Some(bin) = this.dm_mongo_tools.mongorestore.clone() else {
+                                if this.dm_mongo_tools.mongorestore.is_none() {
                                     this.showcase_toast(
                                         ToastKind::Danger,
                                         crate::i18n::t(
@@ -13963,49 +17285,26 @@ impl AppView {
                                     );
                                     cx.notify();
                                     return;
-                                };
-                                let id = mp_click.id.clone();
-                                let pname = mp_click.project_name.clone();
-                                let uri = mp_click.local_uri.clone();
-                                let db = mp_click.local_db.clone();
-                                let bf = backup_folder.clone();
-                                let log_path = crate::modules::data_manager::mongo_log_path(
-                                    this.paths.as_ref().map(|p| p.data.as_path()),
-                                    &pname,
-                                    "restore-local",
+                                }
+                                let body = format!(
+                                    "{} (Local: {})\n\n{}",
+                                    mp_click.project_name,
+                                    mp_click.local_db,
+                                    crate::i18n::t(
+                                        this.settings.language,
+                                        "dialog.dm_restore_local.body",
+                                    )
                                 );
-                                this.dm_mongo_busy = Some(id);
-                                this.dm_mongo_last_log =
-                                    Some((format!("{pname} Restore Local"), log_path.clone()));
-                                cx.notify();
-                                cx.spawn(async move |this, cx| {
-                                    let res = cx
-                                        .background_executor()
-                                        .spawn(async move {
-                                            crate::modules::data_manager::run_mongorestore_hidden(
-                                                &bin, &uri, &db, &bf, &log_path,
-                                            )
-                                        })
-                                        .await;
-                                    let _ = this.update(cx, |view, cx| {
-                                        view.dm_mongo_busy = None;
-                                        match res {
-                                            Ok(()) => view.showcase_toast(
-                                                ToastKind::Success,
-                                                crate::i18n::t(
-                                                    view.settings.language,
-                                                    "data_mgr.mongo_restore_ok",
-                                                ),
-                                                cx,
-                                            ),
-                                            Err(err) => {
-                                                view.showcase_toast(ToastKind::Danger, err, cx)
-                                            }
-                                        }
-                                        cx.notify();
-                                    });
-                                })
-                                .detach();
+                                this.dm_pending_local_restore =
+                                    Some((mp_click.clone(), backup_folder.clone()));
+                                this.open_confirm_dialog(
+                                    DialogKind::ConfirmMongoRestoreLocal,
+                                    "dialog.dm_restore_local.title",
+                                    body,
+                                    "dialog.dm_restore_local.confirm",
+                                    true,
+                                    cx,
+                                );
                             }
                             cx.notify();
                         }))
@@ -14724,6 +18023,88 @@ impl AppView {
             .into_any_element()
     }
 
+    fn windows_care_history_slideover_body(&self, theme: &Theme) -> AnyElement {
+        if self.wc_history.is_empty() {
+            return widgets::card(theme)
+                .p(px(14.))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme.muted)
+                        .child("Chưa có lịch sử thao tác nào trong phiên này."),
+                )
+                .into_any_element();
+        }
+        let mut col = div().flex().flex_col().gap(px(8.));
+        for h in &self.wc_history {
+            col = col.child(
+                widgets::card(theme).p(px(10.)).child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .justify_between()
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .min_w(px(0.))
+                                .flex_1()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.))
+                                        .child(icon(
+                                            if h.ok {
+                                                Icon::CircleCheck
+                                            } else {
+                                                Icon::CircleX
+                                            },
+                                            12.0,
+                                            if h.ok {
+                                                theme.success
+                                            } else {
+                                                theme.danger
+                                            },
+                                        ))
+                                        .child(
+                                            div()
+                                                .text_size(px(12.))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(if h.ok {
+                                                    theme.text
+                                                } else {
+                                                    theme.danger
+                                                })
+                                                .child(h.title.clone()),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(10.))
+                                        .text_color(if h.ok {
+                                            theme.muted
+                                        } else {
+                                            theme.warning
+                                        })
+                                        .child(h.detail.clone()),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(px(10.))
+                                .text_color(theme.muted)
+                                .child(h.timestamp.clone()),
+                        ),
+                ),
+            );
+        }
+        col.into_any_element()
+    }
+
     fn windows_care_config_slideover_body(&self, theme: &Theme) -> AnyElement {
         let lang = self.settings.language;
         let snap = &self.windows_care;
@@ -14830,10 +18211,11 @@ impl AppView {
         } else {
             crate::i18n::t(lang, "license.sync.btn")
         };
-        let sync_btn = widgets::icon_button(
+        let sync_btn = widgets::loading_icon_button(
             "license-webhook-sync",
             Icon::RefreshCw,
             sync_label,
+            sync_busy,
             &theme,
         )
         .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
@@ -15607,6 +18989,72 @@ impl AppView {
                                     this.save_settings_slideover(cx);
                                 },
                             )),
+                        )
+                        .into_any_element(),
+                )
+            }
+            SlideoverKind::WindowsCareHistory => {
+                let theme = *theme;
+                let log_file_opt = self
+                    .paths
+                    .as_ref()
+                    .map(|p| p.data.join("logs").join("wc-history.log"));
+                let has_history = !self.wc_history.is_empty();
+                Some(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(theme.muted)
+                                .child(format!("{} bản ghi gần nhất", self.wc_history.len())),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .when_some(log_file_opt, |d, lf| {
+                                    d.child(
+                                        widgets::icon_button(
+                                            "wc-hist-open-log",
+                                            Icon::FileText,
+                                            "Mở file log wc-history.log",
+                                            &theme,
+                                        )
+                                        .on_click(cx.listener(
+                                            move |this, _: &ClickEvent, _, _| {
+                                                let shell = crate::services::shell::resolve_shell(
+                                                    &this.settings.preferred_shell,
+                                                    &this.detected_shells,
+                                                );
+                                                crate::services::shell::open_log_tail_window(
+                                                    shell.as_ref(),
+                                                    &lf,
+                                                    "Windows Care History",
+                                                );
+                                            },
+                                        )),
+                                    )
+                                })
+                                .when(has_history, |d| {
+                                    d.child(
+                                        widgets::icon_button(
+                                            "wc-hist-clear",
+                                            Icon::Trash2,
+                                            "Xóa lịch sử tạm",
+                                            &theme,
+                                        )
+                                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                            this.wc_history.clear();
+                                            cx.notify();
+                                        })),
+                                    )
+                                }),
                         )
                         .into_any_element(),
                 )
@@ -16421,6 +19869,7 @@ fn screen_icon(screen: Screen) -> Icon {
         Screen::DataManager => Icon::HardDrive,
         Screen::WindowsCare => Icon::Wrench,
         Screen::LicenseCenter => Icon::ShieldCheck,
+        Screen::TelegramDrive => Icon::HardDrive,
         Screen::YtDlp => Icon::Rocket,
         Screen::Updates => Icon::RefreshCw,
         Screen::Resources => Icon::FolderOpen,

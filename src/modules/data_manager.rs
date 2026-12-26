@@ -761,7 +761,7 @@ pub fn mongo_backup_dir(backup_root: &Path, project_name: &str, env_dir: &str) -
     backup_root.join(project_name).join(env_dir)
 }
 
-/// Lists timestamp backup folders under `<backup_root>\<project_name>\<env_dir>`, newest first.
+/// Lists non-empty timestamp backup folders under `<backup_root>\<project_name>\<env_dir>`, newest first.
 pub fn list_mongo_backups(
     backup_root: &Path,
     project_name: &str,
@@ -779,6 +779,9 @@ pub fn list_mongo_backups(
         }
         let label = entry.file_name().to_string_lossy().into_owned();
         let (size_bytes, _) = crate::modules::windows_care::measure_dir_size_bounded(&p, 500);
+        if size_bytes == 0 {
+            continue;
+        }
         out.push(MongoBackupEntry {
             label,
             path: p,
@@ -870,7 +873,21 @@ pub fn run_mongodump_hidden(
             .status()
             .map_err(|e| format!("Failed to launch mongodump: {e}"))?;
         if !status.success() {
-            return Err(format!("mongodump failed ({status}). Open log to inspect."));
+            let (sz, _) = crate::modules::windows_care::measure_dir_size_bounded(out_dir, 5);
+            if sz == 0 {
+                let _ = std::fs::remove_dir_all(out_dir);
+            }
+            return Err(format!("mongodump thất bại ({status}). Mở log để xem chi tiết."));
+        }
+        let db_out = out_dir.join(db_name);
+        if !db_out.is_dir() {
+            let (sz, _) = crate::modules::windows_care::measure_dir_size_bounded(out_dir, 5);
+            if sz == 0 {
+                let _ = std::fs::remove_dir_all(out_dir);
+            }
+            return Err(format!(
+                "mongodump không xuất được dữ liệu cho DB '{db_name}' (kiểm tra lại tên database trên Atlas/Local hoặc quyền truy cập)."
+            ));
         }
     }
     #[cfg(not(target_os = "windows"))]
@@ -1225,8 +1242,11 @@ mod tests {
 
         let b1 = mongo_backup_dir(dir.path(), "sen-tuan", "Atlas").join("2026-01-01_10-00-00");
         let b2 = mongo_backup_dir(dir.path(), "sen-tuan", "Atlas").join("2026-02-01_10-00-00");
+        let b_empty = mongo_backup_dir(dir.path(), "sen-tuan", "Atlas").join("2026-03-01_10-00-00");
         std::fs::create_dir_all(&b1).unwrap();
         std::fs::create_dir_all(&b2).unwrap();
+        std::fs::create_dir_all(&b_empty).unwrap();
+        std::fs::write(b1.join("dump.gz"), b"123").unwrap();
         std::fs::write(b2.join("dump.gz"), b"12345").unwrap();
 
         let listed = list_mongo_backups(dir.path(), "sen-tuan", "Atlas");

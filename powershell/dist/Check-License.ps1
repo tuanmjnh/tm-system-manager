@@ -1,4 +1,4 @@
-﻿# TM-WinCare - License and IT Inventory Tool
+# TM-WinCare - License and IT Inventory Tool
 # ==================== GOOGLE SHEETS / FORM CONFIGURATION ====================
 # Edit the URLs below when pointing this script to a different Apps Script / Form / Sheet.
 $global:TM_WEB_APP_URL      = "https://script.google.com/macros/s/AKfycbwPk655NIBrsNO7oBc44Ow0KY24X1bvmxLSAKm5agKy1uG_-dzIOdN5ucEtoqzWbou95A/exec"

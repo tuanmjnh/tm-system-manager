@@ -15,12 +15,13 @@ be renamed, reordered, or written to.
    operator PIN. The endpoint fails closed while `TM_PIN` is missing. Do not
    commit the PIN to the repository.
 4. **Open the kill switch.** The endpoint only accepts data while the switch is
-   on. It reads cell `A1` of the `Thong_Ke` tab first: `MO` or `ON` opens it and
-   any other value closes it. If that cell is blank, or the tab does not exist,
-   it reads the script property `TM_KILL_SWITCH` (`MO`/`ON` opens it). If
-   neither is set, the endpoint stays **closed** (fail-closed default). Create
-   the `Thong_Ke` tab with `A1 = ON` (or set `TM_KILL_SWITCH = ON`) before the
-   first scan, and set it to `OFF` to stop all writes in a hurry.
+   on. It reads cell `A1` of the `Summary` tab first (legacy `Thong_Ke` is also
+   supported as fallback): `ON` or `MO` opens it and any other value closes it.
+   If that cell is blank, or the tab does not exist, it reads the script
+   property `TM_KILL_SWITCH` (`ON`/`MO` opens it). If neither is set, the
+   endpoint stays **closed** (fail-closed default). Create the `Summary` tab
+   with `A1 = ON` (or set `TM_KILL_SWITCH = ON`) before the first scan, and set
+   it to `OFF` to stop all writes in a hurry.
 5. In the editor run `setupSchemaV2` once. It creates/repairs the four tabs with
    the canonical header rows and is safe to re-run (headers are rewritten in
    place, never appended).
@@ -226,7 +227,7 @@ matrix below must still be run on the real sheet.
 | 9 | Apps Script returns an error | Client reports failure, not success | `status` not `inserted`/`updated` in the client output |
 | 10 | Two scans arrive concurrently | No duplicate device rows | `LockService` serialises them; one may return `locked` and be retried |
 | 11 | Same scan sent twice | No new `ScanHistory`, `Licenses` or `SyncEvents` rows | second response has `duplicate = true` |
-| 12 | Kill switch set to `OFF` | Scan refused, nothing written | `Thong_Ke!A1` or `TM_KILL_SWITCH`, message names the switch |
+| 12 | Kill switch set to `OFF` | Scan refused, nothing written | `Summary!A1` (or legacy `Thong_Ke!A1`) or `TM_KILL_SWITCH`, message names the switch |
 
 After any manual correction of duplicate `Device_ID` rows, re-send the scan so
 the conflict is resolved and recorded in `SyncEvents`.

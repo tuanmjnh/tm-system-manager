@@ -1,4 +1,4 @@
-﻿# TM-WinCare - Windows Optimization and Maintenance Toolkit v1.4.0
+# TM-WinCare - Windows Optimization and Maintenance Toolkit v1.4.0
 # ==================== GOOGLE SHEETS / FORM CONFIGURATION ====================
 # Edit the URLs below when pointing this toolkit to a different Apps Script / Form / Sheet.
 $global:TM_WEB_APP_URL      = "https://script.google.com/macros/s/AKfycbwPk655NIBrsNO7oBc44Ow0KY24X1bvmxLSAKm5agKy1uG_-dzIOdN5ucEtoqzWbou95A/exec"

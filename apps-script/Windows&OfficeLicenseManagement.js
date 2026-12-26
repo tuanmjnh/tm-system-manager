@@ -259,8 +259,9 @@ function setupFormAndTrigger() {
     formFile.moveTo(targetFolder);
   }
 
-  // Lưu URL Form vào ô B15 của bảng Thong_Ke
-  const statSheet = ss.getSheetByName("Thong_Ke");
+  // Save Form URLs to B15/B16 of the Summary tab (falls back to legacy Thong_Ke).
+  const statSheet =
+    ss.getSheetByName("Summary") || ss.getSheetByName("Thong_Ke");
   if (statSheet) {
     statSheet.getRange("A15").setValue("Link điền Google Form:");
     statSheet.getRange("B15").setValue(form.getPublishedUrl());
@@ -722,15 +723,17 @@ function rollbackPostWrite_(ss, write) {
   return { cleared: cleared, failed: failed };
 }
 
-// Kill switch: Thong_Ke!A1 (MO/ON) wins when it has a value; otherwise the
-// script property TM_KILL_SWITCH is used; otherwise the endpoint stays closed.
+// Kill switch: Summary!A1 (or legacy Thong_Ke!A1) (MO/ON) wins when it has a
+// value; otherwise script property TM_KILL_SWITCH is used; otherwise closed.
 function readKillSwitch_(ss) {
-  const statSheet = ss.getSheetByName("Thong_Ke");
+  const summarySheet = ss.getSheetByName("Summary");
+  const statSheet = summarySheet || ss.getSheetByName("Thong_Ke");
+  const sheetLabel = summarySheet ? "Summary" : "Thong_Ke";
   const cell = statSheet
     ? String(statSheet.getRange("A1").getValue()).trim().toUpperCase()
     : "";
   if (cell !== "") {
-    return { on: cell === "MO" || cell === "ON", source: "Thong_Ke!A1" };
+    return { on: cell === "MO" || cell === "ON", source: sheetLabel + "!A1" };
   }
   const property = String(
     PropertiesService.getScriptProperties().getProperty("TM_KILL_SWITCH") || "",
@@ -1436,13 +1439,13 @@ function doPost(e) {
   try {
     const ss = SpreadsheetApp.openByUrl(SS_URL);
 
-    // CÔNG TẮC BẬT/TẮT: Thong_Ke!A1 (MO/ON), hoặc Script Property TM_KILL_SWITCH.
+    // Kill switch: Summary!A1 (or legacy Thong_Ke!A1) (MO/ON), or TM_KILL_SWITCH.
     const killSwitch = readKillSwitch_(ss);
     if (!killSwitch.on) {
       return jsonOutput_({
         status: "error",
         message:
-          "He thong dang TAM KHOA nhan du lieu! Set Thong_Ke!A1 to MO or ON, " +
+          "System is temporarily paused! Set Summary!A1 (or Thong_Ke!A1) to ON or MO, " +
           "or set the script property TM_KILL_SWITCH to ON.",
       });
     }

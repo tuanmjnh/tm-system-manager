@@ -316,8 +316,8 @@ function loadEndpoint(ss, state) {
 
 function makeEnv() {
   const ss = new FakeSpreadsheet();
-  const tongKe = ss.insertSheet("Thong_Ke");
-  tongKe.getRange("A1").setValue("ON");
+  const summarySheet = ss.insertSheet("Summary");
+  summarySheet.getRange("A1").setValue("ON");
   const state = makeState();
   state.expectedUrl =
     "https://docs.google.com/spreadsheets/d/1GsDhi-PbcJylNoSbZaXqtzF92ZCOe12LkASalCUdHQQ/edit";
@@ -1180,19 +1180,19 @@ test("a failed SyncEvents write rolls back and the retry succeeds", () => {
 // Kill switch
 // ---------------------------------------------------------------------------
 
-test("the kill switch reads Thong_Ke!A1 and falls back to TM_KILL_SWITCH", () => {
+test("the kill switch reads Summary!A1 (with Thong_Ke fallback) and falls back to TM_KILL_SWITCH", () => {
   const env = makeEnv();
-  env.ss.getSheetByName("Thong_Ke").getRange("A1").setValue("TAT");
+  env.ss.getSheetByName("Summary").getRange("A1").setValue("OFF");
   const off = post(env.api, makePayload());
   assert.strictEqual(off.status, "error");
-  assert.ok(/TAM KHOA/.test(off.message));
+  assert.ok(/paused|TAM KHOA/i.test(off.message));
   assert.strictEqual(countRows(env.ss, "Devices"), 0);
 
   // Unconfigured means closed: a blank cell and no property must not open it.
-  env.ss.getSheetByName("Thong_Ke").getRange("A1").setValue("");
+  env.ss.getSheetByName("Summary").getRange("A1").setValue("");
   const unconfigured = post(env.api, makePayload());
   assert.strictEqual(unconfigured.status, "error", "an unconfigured switch stays closed");
-  assert.ok(/TAM KHOA/.test(unconfigured.message));
+  assert.ok(/paused|TAM KHOA/i.test(unconfigured.message));
   assert.strictEqual(countRows(env.ss, "Devices"), 0);
 
   env.state.properties.TM_KILL_SWITCH = "ON";
@@ -1203,18 +1203,18 @@ test("the kill switch reads Thong_Ke!A1 and falls back to TM_KILL_SWITCH", () =>
   );
 
   const noSheet = makeEnv();
-  noSheet.ss.sheets = noSheet.ss.sheets.filter((sheet) => sheet.name !== "Thong_Ke");
+  noSheet.ss.sheets = noSheet.ss.sheets.filter((sheet) => sheet.name !== "Summary");
   assert.strictEqual(
     post(noSheet.api, makePayload()).status,
     "error",
-    "a missing Thong_Ke tab keeps the endpoint closed",
+    "a missing Summary tab keeps the endpoint closed",
   );
   noSheet.state.properties.TM_KILL_SWITCH = "ON";
   assert.strictEqual(post(noSheet.api, makePayload()).status, "inserted");
 
   const offByProperty = makeEnv();
   offByProperty.state.properties.TM_KILL_SWITCH = "OFF";
-  offByProperty.ss.getSheetByName("Thong_Ke").getRange("A1").setValue("");
+  offByProperty.ss.getSheetByName("Summary").getRange("A1").setValue("");
   const refused = post(offByProperty.api, makePayload());
   assert.strictEqual(refused.status, "error");
   assert.ok(/TM_KILL_SWITCH/.test(refused.message), "the refusal must name the switch");

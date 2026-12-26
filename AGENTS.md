@@ -165,6 +165,23 @@ and `docs/`. For what we merge, read [CONTRIBUTING.md](CONTRIBUTING.md).
   - `data_manager_screen`, `windows_care_screen`, `license_center_screen`: `OFFSET = 235.0`
 - Always assign `.id(...)` before `.overflow_y_scroll()`.
 
+### Loading & Busy States (2-Tier Pattern — Never Block Whole App)
+
+- **Do NOT add a full-window blocking loading overlay** for normal async
+  actions. Multi-module desktop apps must let users switch tabs, view logs, or
+  manage other modules while background work runs.
+- **Tier 1 — Per-button / per-row disable + spinner (default):** Use
+  `widgets::loading_button(id, label, loading_label, busy, &theme)` or
+  `widgets::secondary_loading_button(...)` to disable only the triggering
+  action and guard duplicate runs with `*_busy` flags.
+- **Tier 2 — Scoped overlay (conflicting bulk/destructive ops only):** Mount
+  `widgets::scoped_loading_overlay(label, &theme)` inside a tight `relative()`
+  card, tab panel, or modal (e.g. batch tweak preset, DB restore/sync
+  `--drop`, OTP/2FA submit) — never over the sidebar or entire window.
+- **Status bar visibility:** Surface active background work via
+  `widgets::activity_pill(label, &theme)` in `layout::status_bar` so users see
+  running jobs even after switching modules.
+
 ### Slideovers, Modals & Confirm Dialogs
 
 - Put sticky tab switchers and destructive bulk actions (e.g. `Đóng toàn bộ`,
