@@ -95,7 +95,150 @@ function setupSchemaV2() {
     sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
     sheet.setFrozenRows(1);
   }
-  Logger.log("Schema v2 tabs ready: " + names.join(", "));
+  // Ensure the Summary control/dashboard tab exists without overwriting user edits.
+  if (!ss.getSheetByName("Summary")) {
+    const summary = ss.insertSheet("Summary");
+    populateSummaryReport_(summary, false);
+  }
+  // Ensure the Vietnamese report tab Tong_Hop exists without overwriting user edits.
+  if (!ss.getSheetByName("Tong_Hop")) {
+    const tongHop = ss.insertSheet("Tong_Hop");
+    populateSummaryReportVi_(tongHop);
+  }
+  Logger.log("Schema v2 tabs ready: " + names.join(", ") + ", Summary, Tong_Hop");
+}
+
+// Rebuilds the Summary dashboard formulas while preserving Summary!A1 (Kill Switch)
+// and any saved Form URLs in B15/B16. Safe to run anytime from Apps Script editor.
+function setupSummaryReport() {
+  const ss = SpreadsheetApp.openByUrl(SS_URL);
+  let summary = ss.getSheetByName("Summary");
+  if (!summary) {
+    summary = ss.insertSheet("Summary");
+    populateSummaryReport_(summary, false);
+  } else {
+    populateSummaryReport_(summary, true);
+  }
+  // Also keep a Vietnamese mirror dashboard tab `Tong_Hop`.
+  let tongHop = ss.getSheetByName("Tong_Hop");
+  if (!tongHop) {
+    tongHop = ss.insertSheet("Tong_Hop");
+  }
+  populateSummaryReportVi_(tongHop);
+  Logger.log("Summary report dashboards ready: Summary, Tong_Hop");
+}
+
+function populateSummaryReportVi_(sheet) {
+  const rows = [
+    ["CHỈ SỐ TỔNG QUAN", "Số lượng", "", ""],
+    ["Tổng số thiết bị (Devices)", "=MAX(COUNTA(Devices!A:A)-1,0)", "", ""],
+    ["Tổng lượt quét (ScanHistory)", "=MAX(COUNTA(ScanHistory!A:A)-1,0)", "", ""],
+    ["Tổng bản ghi bản quyền (Licenses)", "=MAX(COUNTA(Licenses!A:A)-1,0)", "", ""],
+    ["Tổng sự kiện đồng bộ (SyncEvents)", "=MAX(COUNTA(SyncEvents!A:A)-1,0)", "", ""],
+    ["Số máy đã cài Office", '=COUNTIF(Devices!S2:S,TRUE)+COUNTIF(Devices!S2:S,"Yes")', "", ""],
+    ["Lần đồng bộ gần nhất", '=IFERROR(MAX(SyncEvents!C2:C),"")', "", ""],
+    ["", "", "", ""],
+    ["TRẠNG THÁI BẢN QUYỀN WINDOWS", "Số máy", "", ""],
+    ["Đã kích hoạt (Licensed)", '=COUNTIF(Devices!P2:P,"*Licensed*")-COUNTIF(Devices!P2:P,"*Unlicensed*")', "", ""],
+    ["Chưa kích hoạt (Unlicensed)", '=COUNTIF(Devices!P2:P,"*Unlicensed*")', "", ""],
+    ["Dùng thử / Thông báo (Grace/Notification)", '=COUNTIF(Devices!P2:P,"*Grace*")+COUNTIF(Devices!P2:P,"*Notification*")', "", ""],
+    ["Link chỉnh sửa Form", "=Summary!B15", "", ""],
+    ["Link Form công khai", "=Summary!B16", "", ""],
+    ["", "", "", ""],
+    ["KÊNH BẢN QUYỀN WINDOWS", "Số máy", "", ""],
+    ["OEM", '=COUNTIF(Devices!Q2:Q,"*OEM*")', "", ""],
+    ["RETAIL", '=COUNTIF(Devices!Q2:Q,"*RETAIL*")', "", ""],
+    ["VOLUME_MAK", '=COUNTIF(Devices!Q2:Q,"*MAK*")', "", ""],
+    ["VOLUME_KMSCLIENT", '=COUNTIF(Devices!Q2:Q,"*KMS*")', "", ""],
+    ["", "", "", ""],
+    ["BẢN QUYỀN THEO NỀN TẢNG", "Tổng số", "Đã kích hoạt", ""],
+    ["Windows", '=COUNTIF(Licenses!D2:D,"Windows")', '=COUNTIFS(Licenses!D2:D,"Windows",Licenses!J2:J,"*Licensed*")-COUNTIFS(Licenses!D2:D,"Windows",Licenses!J2:J,"*Unlicensed*")', ""],
+    ["Office", '=COUNTIF(Licenses!D2:D,"Office")', '=COUNTIFS(Licenses!D2:D,"Office",Licenses!J2:J,"*Licensed*")-COUNTIFS(Licenses!D2:D,"Office",Licenses!J2:J,"*Unlicensed*")', ""],
+    ["", "", "", ""],
+    ["SỨC KHỎE ĐỒNG BỘ (SYNC EVENTS)", "Số lượt", "", ""],
+    ["Thành công (accepted)", '=COUNTIF(SyncEvents!D2:D,"accepted")', "", ""],
+    ["Trùng lặp (duplicate)", '=COUNTIF(SyncEvents!D2:D,"duplicate")', "", ""],
+    ["Xung đột (conflict)", '=COUNTIF(SyncEvents!D2:D,"conflict")', "", ""],
+    ["Từ chối (rejected)", '=COUNTIF(SyncEvents!D2:D,"rejected")', "", ""],
+    ["Đang khóa (locked)", '=COUNTIF(SyncEvents!D2:D,"locked")', "", ""],
+    ["Lỗi (error)", '=COUNTIF(SyncEvents!D2:D,"error")', "", ""],
+    ["", "", "", ""],
+    ["TOP PHIÊN BẢN WINDOWS", "", "TOP SẢN PHẨM OFFICE", ""],
+    ['=IFERROR(QUERY(Devices!L2:L,"select L, count(L) where L is not null group by L order by count(L) desc limit 10 label L \'Phiên bản Windows\', count(L) \'Số máy\'",0),"")', "", '=IFERROR(QUERY(Devices!T2:T,"select T, count(T) where T is not null group by T order by count(T) desc limit 10 label T \'Sản phẩm Office\', count(T) \'Số máy\'",0),"")', ""],
+  ];
+
+  sheet.getRange(1, 1, rows.length, 4).setValues(rows);
+  sheet.getRange(47, 1, 1, 4).setValues([["LỖI / XUNG ĐỘT ĐỒNG BỘ GẦN NHẤT (TOP 10)", "", "", ""]]);
+  sheet
+    .getRange(48, 1, 1, 1)
+    .setValues([[
+      '=IFERROR(QUERY(SyncEvents!A2:F,"select C, B, D, F where D <> \'accepted\' and D is not null order by C desc limit 10 label C \'Thời gian\', B \'Device_ID\', D \'Quyết định\', F \'Mã lỗi\'",0),"Không có lỗi")',
+    ]]);
+  sheet.setFrozenRows(1);
+}
+
+function populateSummaryReport_(summary, preserveExisting) {
+  const existingSwitch = preserveExisting
+    ? String(summary.getRange("A1").getValue() || "").trim()
+    : "";
+  const existingFormEdit = preserveExisting
+    ? summary.getRange("B15").getValue()
+    : "";
+  const existingFormPublic = preserveExisting
+    ? summary.getRange("B16").getValue()
+    : "";
+
+  const killSwitch = existingSwitch || "ON";
+  const rows = [
+    [killSwitch, "Kill Switch (ON/MO = accept sync, OFF/TAT = pause)", "", ""],
+    ["", "", "", ""],
+    ["OVERVIEW METRICS", "Count", "", ""],
+    ["Total Devices", "=MAX(COUNTA(Devices!A:A)-1,0)", "", ""],
+    ["Total Scans", "=MAX(COUNTA(ScanHistory!A:A)-1,0)", "", ""],
+    ["Total License Records", "=MAX(COUNTA(Licenses!A:A)-1,0)", "", ""],
+    ["Total Sync Events", "=MAX(COUNTA(SyncEvents!A:A)-1,0)", "", ""],
+    ["Office Installed Devices", '=COUNTIF(Devices!S2:S,TRUE)+COUNTIF(Devices!S2:S,"Yes")', "", ""],
+    ["Last Sync At", '=IFERROR(MAX(SyncEvents!C2:C),"")', "", ""],
+    ["", "", "", ""],
+    ["WINDOWS LICENSE STATUS", "Devices", "", ""],
+    ["Licensed", '=COUNTIF(Devices!P2:P,"*Licensed*")-COUNTIF(Devices!P2:P,"*Unlicensed*")', "", ""],
+    ["Unlicensed", '=COUNTIF(Devices!P2:P,"*Unlicensed*")', "", ""],
+    ["Grace / Notification", '=COUNTIF(Devices!P2:P,"*Grace*")+COUNTIF(Devices!P2:P,"*Notification*")', "", ""],
+    ["Form Edit URL", existingFormEdit, "", ""],
+    ["Form Public URL", existingFormPublic, "", ""],
+    ["", "", "", ""],
+    ["WINDOWS LICENSE CHANNEL", "Devices", "", ""],
+    ["OEM", '=COUNTIF(Devices!Q2:Q,"*OEM*")', "", ""],
+    ["RETAIL", '=COUNTIF(Devices!Q2:Q,"*RETAIL*")', "", ""],
+    ["VOLUME_MAK", '=COUNTIF(Devices!Q2:Q,"*MAK*")', "", ""],
+    ["VOLUME_KMSCLIENT", '=COUNTIF(Devices!Q2:Q,"*KMS*")', "", ""],
+    ["", "", "", ""],
+    ["LICENSE RECORDS (BY PLATFORM)", "Total", "Licensed", ""],
+    ["Windows", '=COUNTIF(Licenses!D2:D,"Windows")', '=COUNTIFS(Licenses!D2:D,"Windows",Licenses!J2:J,"*Licensed*")-COUNTIFS(Licenses!D2:D,"Windows",Licenses!J2:J,"*Unlicensed*")', ""],
+    ["Office", '=COUNTIF(Licenses!D2:D,"Office")', '=COUNTIFS(Licenses!D2:D,"Office",Licenses!J2:J,"*Licensed*")-COUNTIFS(Licenses!D2:D,"Office",Licenses!J2:J,"*Unlicensed*")', ""],
+    ["", "", "", ""],
+    ["SYNC HEALTH (EVENTS)", "Count", "", ""],
+    ["accepted", '=COUNTIF(SyncEvents!D2:D,"accepted")', "", ""],
+    ["duplicate", '=COUNTIF(SyncEvents!D2:D,"duplicate")', "", ""],
+    ["conflict", '=COUNTIF(SyncEvents!D2:D,"conflict")', "", ""],
+    ["rejected", '=COUNTIF(SyncEvents!D2:D,"rejected")', "", ""],
+    ["locked", '=COUNTIF(SyncEvents!D2:D,"locked")', "", ""],
+    ["error", '=COUNTIF(SyncEvents!D2:D,"error")', "", ""],
+    ["", "", "", ""],
+    ["TOP WINDOWS EDITIONS", "", "TOP OFFICE PRODUCTS", ""],
+    ['=IFERROR(QUERY(Devices!L2:L,"select L, count(L) where L is not null group by L order by count(L) desc limit 10 label L \'Edition\', count(L) \'Devices\'",0),"")', "", '=IFERROR(QUERY(Devices!T2:T,"select T, count(T) where T is not null group by T order by count(T) desc limit 10 label T \'Product\', count(T) \'Devices\'",0),"")', ""],
+  ];
+
+  summary.getRange(1, 1, rows.length, 4).setValues(rows);
+
+  // Separate dynamic block below row 49 for recent non-accepted sync events.
+  summary.getRange(49, 1, 1, 4).setValues([["RECENT SYNC ERRORS / CONFLICTS (TOP 10)", "", "", ""]]);
+  summary
+    .getRange(50, 1, 1, 1)
+    .setValues([[
+      '=IFERROR(QUERY(SyncEvents!A2:F,"select C, B, D, F where D <> \'accepted\' and D is not null order by C desc limit 10 label C \'Time\', B \'Device_ID\', D \'Decision\', F \'Error_Code\'",0),"No errors")',
+    ]]);
+  summary.setFrozenRows(1);
 }
 
 // name -> 0-based column index from row 1. Throws if a required header is absent.
