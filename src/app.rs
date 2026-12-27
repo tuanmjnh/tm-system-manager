@@ -9557,6 +9557,72 @@ impl AppView {
             )
     }
 
+    fn open_wc_context_menu_at(
+        &mut self,
+        menu_key: &'static str,
+        pos: Option<Point<Pixels>>,
+        cx: &mut Context<Self>,
+    ) {
+        if pos.is_none() && self.wc_open_menu == Some(menu_key) && self.wc_menu_pos.is_none() {
+            self.wc_open_menu = None;
+        } else {
+            self.wc_open_menu = Some(menu_key);
+        }
+        self.wc_menu_pos = pos;
+        self.app_mgr_open_menu = None;
+        self.dm_open_menu = None;
+        self.lic_open_menu = None;
+        self.td_open_menu = None;
+        cx.notify();
+    }
+
+    fn wc_more_menu_wrap(
+        &self,
+        menu_key: &'static str,
+        items: Vec<AnyElement>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let is_open = self.wc_open_menu == Some(menu_key);
+        let more_btn = widgets::icon_button(
+            format!("wc-ctx-btn-{menu_key}"),
+            Icon::Ellipsis,
+            "Thao tác",
+            theme,
+        )
+        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+            this.open_wc_context_menu_at(menu_key, None, cx);
+        }));
+        let mut wrap = div().relative().child(more_btn);
+        if is_open {
+            let mut panel = div()
+                .id(format!("wc-ctx-panel-{menu_key}"))
+                .w(px(210.))
+                .p(px(4.))
+                .bg(theme.surface)
+                .border_1()
+                .border_color(theme.border_strong)
+                .rounded(theme.r(8.))
+                .when(theme.shadows_enabled, |s| s.shadow_lg())
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .flex()
+                .flex_col()
+                .gap(px(2.));
+            for item in items {
+                panel = panel.child(item);
+            }
+            wrap = wrap.child(
+                deferred(
+                    crate::components::dropdown_menu::anchored_at(self.wc_menu_pos).child(panel),
+                )
+                .with_priority(800),
+            );
+        }
+        wrap.into_any_element()
+    }
+
     fn wc_security_tab(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let theme = *theme;
         let busy = self.wc_security_busy;
@@ -9655,6 +9721,40 @@ impl AppView {
                     }
                 };
                 let uri = item.settings_uri;
+                let item_id = item.id;
+                let copy_text = format!("{}: {} ({})", item.title, item.status_text, item.detail);
+                let sec_items = if self.wc_open_menu == Some(item_id) {
+                    vec![
+                        crate::components::dropdown_menu::menu_item(
+                            format!("wc-sec-ctx-open-{item_id}"),
+                            "Mở Windows Settings",
+                            theme.text,
+                            &theme,
+                            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.wc_open_menu = None;
+                                this.wc_menu_pos = None;
+                                crate::modules::windows_care::open_windows_settings(uri);
+                                cx.notify();
+                            }),
+                        ),
+                        crate::components::dropdown_menu::menu_item(
+                            format!("wc-sec-ctx-copy-{item_id}"),
+                            "Sao chép trạng thái",
+                            theme.muted,
+                            &theme,
+                            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.wc_open_menu = None;
+                                this.wc_menu_pos = None;
+                                cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
+                                this.showcase_toast(ToastKind::Info, "Đã sao chép trạng thái bảo mật.", cx);
+                                cx.notify();
+                            }),
+                        ),
+                    ]
+                } else {
+                    Vec::new()
+                };
+                let more_wrap = self.wc_more_menu_wrap(item_id, sec_items, &theme, cx);
                 col = col.child(
                     widgets::card(&theme)
                         .flex_row()
@@ -9662,6 +9762,13 @@ impl AppView {
                         .justify_between()
                         .gap(px(12.))
                         .p(px(12.))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                                this.open_wc_context_menu_at(item_id, Some(ev.position), cx);
+                                cx.stop_propagation();
+                            }),
+                        )
                         .child(
                             div()
                                 .flex()
@@ -9711,7 +9818,8 @@ impl AppView {
                                     .on_click(cx.listener(move |_, _: &ClickEvent, _, _| {
                                         crate::modules::windows_care::open_windows_settings(uri);
                                     })),
-                                ),
+                                )
+                                .child(more_wrap),
                         ),
                 );
             }
@@ -9899,6 +10007,47 @@ impl AppView {
             let title = spec.title;
             let preview = spec.command_preview;
             let admin = spec.requires_admin;
+            let rep_items = if self.wc_open_menu == Some(id) {
+                vec![
+                    crate::components::dropdown_menu::menu_item(
+                        format!("wc-rep-ctx-run-{id}"),
+                        "Chạy tác vụ sửa lỗi",
+                        theme.text,
+                        &theme,
+                        cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                            this.wc_open_menu = None;
+                            this.wc_menu_pos = None;
+                            if this.wc_repair_busy.is_some() {
+                                return;
+                            }
+                            this.open_confirm_dialog(
+                                DialogKind::RunWindowsRepair { id },
+                                "dialog.wc_repair.title",
+                                format!("{title}\n\nLệnh: {preview}"),
+                                "dialog.wc_repair.confirm",
+                                admin,
+                                cx,
+                            );
+                        }),
+                    ),
+                    crate::components::dropdown_menu::menu_item(
+                        format!("wc-rep-ctx-copy-{id}"),
+                        "Sao chép lệnh",
+                        theme.muted,
+                        &theme,
+                        cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.wc_open_menu = None;
+                            this.wc_menu_pos = None;
+                            cx.write_to_clipboard(ClipboardItem::new_string(preview.to_string()));
+                            this.showcase_toast(ToastKind::Info, "Đã sao chép lệnh sửa lỗi.", cx);
+                            cx.notify();
+                        }),
+                    ),
+                ]
+            } else {
+                Vec::new()
+            };
+            let more_wrap = self.wc_more_menu_wrap(id, rep_items, &theme, cx);
             col = col.child(
                 widgets::card(&theme)
                     .flex_row()
@@ -9906,6 +10055,13 @@ impl AppView {
                     .justify_between()
                     .gap(px(12.))
                     .p(px(12.))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                            this.open_wc_context_menu_at(id, Some(ev.position), cx);
+                            cx.stop_propagation();
+                        }),
+                    )
                     .child(
                         div()
                             .flex()
@@ -9956,25 +10112,32 @@ impl AppView {
                             ),
                     )
                     .child(
-                        widgets::button_with_icon(
-                            format!("wc-rep-run-{id}"),
-                            if busy { Icon::RefreshCw } else { Icon::Wrench },
-                            if busy { "Đang chạy..." } else { "Chạy" },
-                            &theme,
-                        )
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                            if this.wc_repair_busy.is_some() {
-                                return;
-                            }
-                            this.open_confirm_dialog(
-                                DialogKind::RunWindowsRepair { id },
-                                "dialog.wc_repair.title",
-                                format!("{title}\n\nLệnh: {preview}"),
-                                "dialog.wc_repair.confirm",
-                                admin,
-                                cx,
-                            );
-                        })),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                widgets::button_with_icon(
+                                    format!("wc-rep-run-{id}"),
+                                    if busy { Icon::RefreshCw } else { Icon::Wrench },
+                                    if busy { "Đang chạy..." } else { "Chạy" },
+                                    &theme,
+                                )
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                    if this.wc_repair_busy.is_some() {
+                                        return;
+                                    }
+                                    this.open_confirm_dialog(
+                                        DialogKind::RunWindowsRepair { id },
+                                        "dialog.wc_repair.title",
+                                        format!("{title}\n\nLệnh: {preview}"),
+                                        "dialog.wc_repair.confirm",
+                                        admin,
+                                        cx,
+                                    );
+                                })),
+                            )
+                            .child(more_wrap),
                     ),
             );
         }
@@ -10080,38 +10243,144 @@ impl AppView {
 
         if self.wc_services.is_empty() {
             for spec in crate::modules::windows_care::MANAGED_SERVICES {
+                let sname = spec.name;
+                let svc_items = if self.wc_open_menu == Some(sname) {
+                    vec![
+                        crate::components::dropdown_menu::menu_item(
+                            format!("wc-svc-empty-ctx-auto-{sname}"),
+                            "Đặt Automatic",
+                            theme.text,
+                            &theme,
+                            cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                this.wc_open_menu = None;
+                                this.wc_menu_pos = None;
+                                this.open_confirm_dialog(
+                                    DialogKind::ChangeWindowsService {
+                                        name: sname,
+                                        start_type: "Automatic",
+                                    },
+                                    "dialog.wc_service.title",
+                                    format!("Chuyển dịch vụ {sname} sang chế độ Automatic?"),
+                                    "dialog.wc_service.confirm",
+                                    false,
+                                    cx,
+                                );
+                            }),
+                        ),
+                        crate::components::dropdown_menu::menu_item(
+                            format!("wc-svc-empty-ctx-man-{sname}"),
+                            "Đặt Manual",
+                            theme.text,
+                            &theme,
+                            cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                this.wc_open_menu = None;
+                                this.wc_menu_pos = None;
+                                this.open_confirm_dialog(
+                                    DialogKind::ChangeWindowsService {
+                                        name: sname,
+                                        start_type: "Manual",
+                                    },
+                                    "dialog.wc_service.title",
+                                    format!("Chuyển dịch vụ {sname} sang chế độ Manual?"),
+                                    "dialog.wc_service.confirm",
+                                    false,
+                                    cx,
+                                );
+                            }),
+                        ),
+                        crate::components::dropdown_menu::menu_item(
+                            format!("wc-svc-empty-ctx-dis-{sname}"),
+                            "Tắt (Disabled)",
+                            theme.danger,
+                            &theme,
+                            cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                this.wc_open_menu = None;
+                                this.wc_menu_pos = None;
+                                this.open_confirm_dialog(
+                                    DialogKind::ChangeWindowsService {
+                                        name: sname,
+                                        start_type: "Disabled",
+                                    },
+                                    "dialog.wc_service.title",
+                                    format!("Chuyển dịch vụ {sname} sang chế độ Disabled?"),
+                                    "dialog.wc_service.confirm",
+                                    true,
+                                    cx,
+                                );
+                            }),
+                        ),
+                        crate::components::dropdown_menu::menu_item(
+                            format!("wc-svc-empty-ctx-copy-{sname}"),
+                            "Sao chép tên service",
+                            theme.muted,
+                            &theme,
+                            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.wc_open_menu = None;
+                                this.wc_menu_pos = None;
+                                cx.write_to_clipboard(ClipboardItem::new_string(sname.to_string()));
+                                this.showcase_toast(
+                                    ToastKind::Info,
+                                    format!("Đã sao chép: {sname}"),
+                                    cx,
+                                );
+                                cx.notify();
+                            }),
+                        ),
+                    ]
+                } else {
+                    Vec::new()
+                };
+                let more_wrap = self.wc_more_menu_wrap(sname, svc_items, &theme, cx);
                 col = col.child(
-                    widgets::card(&theme).p(px(12.)).child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.))
-                                    .child(
-                                        div()
-                                            .text_size(px(13.))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(theme.text)
-                                            .child(format!("{} ({})", spec.display, spec.name)),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(11.))
-                                            .text_color(theme.muted)
-                                            .child(spec.description),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(theme.muted)
-                                    .child(format!("Đề xuất: {}", spec.recommended_start)),
-                            ),
-                    ),
+                    widgets::card(&theme)
+                        .p(px(12.))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                                this.open_wc_context_menu_at(sname, Some(ev.position), cx);
+                                cx.stop_propagation();
+                            }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(12.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.))
+                                        .min_w(px(0.))
+                                        .child(
+                                            div()
+                                                .text_size(px(13.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(theme.text)
+                                                .child(format!("{} ({})", spec.display, spec.name)),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.))
+                                                .text_color(theme.muted)
+                                                .child(spec.description),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .child(
+                                            div()
+                                                .text_size(px(11.))
+                                                .text_color(theme.muted)
+                                                .child(format!("Đề xuất: {}", spec.recommended_start)),
+                                        )
+                                        .child(more_wrap),
+                                ),
+                        ),
                 );
             }
             return col.into_any_element();
@@ -10163,6 +10432,89 @@ impl AppView {
                         .child(short),
                 );
             }
+            let svc_items = if self.wc_open_menu == Some(sname) {
+                vec![
+                    crate::components::dropdown_menu::menu_item(
+                        format!("wc-svc-ctx-auto-{sname}"),
+                        "Đặt Automatic",
+                        theme.text,
+                        &theme,
+                        cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                            this.wc_open_menu = None;
+                            this.wc_menu_pos = None;
+                            this.open_confirm_dialog(
+                                DialogKind::ChangeWindowsService {
+                                    name: sname,
+                                    start_type: "Automatic",
+                                },
+                                "dialog.wc_service.title",
+                                format!("Chuyển dịch vụ {sname} sang chế độ Automatic?"),
+                                "dialog.wc_service.confirm",
+                                false,
+                                cx,
+                            );
+                        }),
+                    ),
+                    crate::components::dropdown_menu::menu_item(
+                        format!("wc-svc-ctx-man-{sname}"),
+                        "Đặt Manual",
+                        theme.text,
+                        &theme,
+                        cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                            this.wc_open_menu = None;
+                            this.wc_menu_pos = None;
+                            this.open_confirm_dialog(
+                                DialogKind::ChangeWindowsService {
+                                    name: sname,
+                                    start_type: "Manual",
+                                },
+                                "dialog.wc_service.title",
+                                format!("Chuyển dịch vụ {sname} sang chế độ Manual?"),
+                                "dialog.wc_service.confirm",
+                                false,
+                                cx,
+                            );
+                        }),
+                    ),
+                    crate::components::dropdown_menu::menu_item(
+                        format!("wc-svc-ctx-dis-{sname}"),
+                        "Tắt (Disabled)",
+                        theme.danger,
+                        &theme,
+                        cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                            this.wc_open_menu = None;
+                            this.wc_menu_pos = None;
+                            this.open_confirm_dialog(
+                                DialogKind::ChangeWindowsService {
+                                    name: sname,
+                                    start_type: "Disabled",
+                                },
+                                "dialog.wc_service.title",
+                                format!("Chuyển dịch vụ {sname} sang chế độ Disabled?"),
+                                "dialog.wc_service.confirm",
+                                true,
+                                cx,
+                            );
+                        }),
+                    ),
+                    crate::components::dropdown_menu::menu_item(
+                        format!("wc-svc-ctx-copy-{sname}"),
+                        "Sao chép tên service",
+                        theme.muted,
+                        &theme,
+                        cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.wc_open_menu = None;
+                            this.wc_menu_pos = None;
+                            cx.write_to_clipboard(ClipboardItem::new_string(sname.to_string()));
+                            this.showcase_toast(ToastKind::Info, format!("Đã sao chép: {sname}"), cx);
+                            cx.notify();
+                        }),
+                    ),
+                ]
+            } else {
+                Vec::new()
+            };
+            let more_wrap = self.wc_more_menu_wrap(sname, svc_items, &theme, cx);
             col = col.child(
                 widgets::card(&theme)
                     .flex_row()
@@ -10170,6 +10522,13 @@ impl AppView {
                     .justify_between()
                     .gap(px(12.))
                     .p(px(12.))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                            this.open_wc_context_menu_at(sname, Some(ev.position), cx);
+                            cx.stop_propagation();
+                        }),
+                    )
                     .child(
                         div()
                             .flex()
@@ -10207,7 +10566,14 @@ impl AppView {
                                     )),
                             ),
                     )
-                    .child(mode_btns),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(mode_btns)
+                            .child(more_wrap),
+                    ),
             );
         }
         let st_busy = self.wc_startup_busy;
@@ -10739,6 +11105,13 @@ impl AppView {
                     .flex_col()
                     .gap(px(8.))
                     .p(px(12.))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                            this.open_wc_context_menu_at(id, Some(ev.position), cx);
+                            cx.stop_propagation();
+                        }),
+                    )
                     .child(
                         div()
                             .flex()
@@ -10841,57 +11214,109 @@ impl AppView {
                                     .flex()
                                     .items_center()
                                     .gap(px(6.))
-                                    .child(
-                                        widgets::secondary_button(
-                                            format!("wc-tw-rev-{id}"),
-                                            "Hoàn tác",
-                                            &theme,
-                                        )
-                                        .on_click(cx.listener(
-                                            move |this, _: &ClickEvent, _window, cx| {
-                                                if this.wc_tweak_busy.is_some() {
-                                                    return;
-                                                }
-                                                this.open_confirm_dialog(
-                                                    DialogKind::RunWindowsTweak {
-                                                        id,
-                                                        revert: true,
-                                                    },
-                                                    "dialog.wc_tweak.title",
-                                                    format!("Hoàn tác: {title}\n\nLệnh: {revert_cmd}"),
-                                                    "dialog.wc_tweak.confirm",
-                                                    false,
-                                                    cx,
-                                                );
-                                            },
-                                        )),
-                                    )
-                                    .child(
-                                        widgets::button_with_icon(
-                                            format!("wc-tw-app-{id}"),
-                                            if busy { Icon::RefreshCw } else { Icon::Check },
-                                            if busy { "Đang chạy..." } else { "Áp dụng" },
-                                            &theme,
-                                        )
-                                        .on_click(cx.listener(
-                                            move |this, _: &ClickEvent, _window, cx| {
-                                                if this.wc_tweak_busy.is_some() {
-                                                    return;
-                                                }
-                                                this.open_confirm_dialog(
-                                                    DialogKind::RunWindowsTweak {
-                                                        id,
-                                                        revert: false,
-                                                    },
-                                                    "dialog.wc_tweak.title",
-                                                    format!("Áp dụng: {title}\n\nLệnh: {apply_cmd}"),
-                                                    "dialog.wc_tweak.confirm",
-                                                    admin,
-                                                    cx,
-                                                );
-                                            },
-                                        )),
-                                    ),
+                                    .when(busy, |d| {
+                                        d.child(widgets::activity_pill("Đang chạy...", &theme))
+                                    })
+                                    .child({
+                                        let tw_checked = self.wc_selected_tweaks.contains(id);
+                                        let tw_items = if self.wc_open_menu == Some(id) {
+                                            vec![
+                                                crate::components::dropdown_menu::menu_item(
+                                                    format!("wc-tw-ctx-app-{id}"),
+                                                    "Áp dụng tweak",
+                                                    theme.text,
+                                                    &theme,
+                                                    cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                                        this.wc_open_menu = None;
+                                                        this.wc_menu_pos = None;
+                                                        if this.wc_tweak_busy.is_some() {
+                                                            return;
+                                                        }
+                                                        this.open_confirm_dialog(
+                                                            DialogKind::RunWindowsTweak {
+                                                                id,
+                                                                revert: false,
+                                                            },
+                                                            "dialog.wc_tweak.title",
+                                                            format!("Áp dụng: {title}\n\nLệnh: {apply_cmd}"),
+                                                            "dialog.wc_tweak.confirm",
+                                                            admin,
+                                                            cx,
+                                                        );
+                                                    }),
+                                                ),
+                                                crate::components::dropdown_menu::menu_item(
+                                                    format!("wc-tw-ctx-rev-{id}"),
+                                                    "Hoàn tác về mặc định",
+                                                    theme.text,
+                                                    &theme,
+                                                    cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                                        this.wc_open_menu = None;
+                                                        this.wc_menu_pos = None;
+                                                        if this.wc_tweak_busy.is_some() {
+                                                            return;
+                                                        }
+                                                        this.open_confirm_dialog(
+                                                            DialogKind::RunWindowsTweak {
+                                                                id,
+                                                                revert: true,
+                                                            },
+                                                            "dialog.wc_tweak.title",
+                                                            format!("Hoàn tác: {title}\n\nLệnh: {revert_cmd}"),
+                                                            "dialog.wc_tweak.confirm",
+                                                            false,
+                                                            cx,
+                                                        );
+                                                    }),
+                                                ),
+                                                crate::components::dropdown_menu::menu_item(
+                                                    format!("wc-tw-ctx-sel-{id}"),
+                                                    if tw_checked { "Bỏ chọn" } else { "Chọn mục này" },
+                                                    theme.muted,
+                                                    &theme,
+                                                    cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                                        this.wc_open_menu = None;
+                                                        this.wc_menu_pos = None;
+                                                        if this.wc_selected_tweaks.contains(id) {
+                                                            this.wc_selected_tweaks.remove(id);
+                                                        } else {
+                                                            this.wc_selected_tweaks.insert(id);
+                                                        }
+                                                        cx.notify();
+                                                    }),
+                                                ),
+                                                crate::components::dropdown_menu::menu_item(
+                                                    format!("wc-tw-ctx-copy-app-{id}"),
+                                                    "Sao chép lệnh Áp dụng",
+                                                    theme.muted,
+                                                    &theme,
+                                                    cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                                        this.wc_open_menu = None;
+                                                        this.wc_menu_pos = None;
+                                                        cx.write_to_clipboard(ClipboardItem::new_string(apply_cmd.to_string()));
+                                                        this.showcase_toast(ToastKind::Info, "Đã sao chép lệnh áp dụng.", cx);
+                                                        cx.notify();
+                                                    }),
+                                                ),
+                                                crate::components::dropdown_menu::menu_item(
+                                                    format!("wc-tw-ctx-copy-rev-{id}"),
+                                                    "Sao chép lệnh Hoàn tác",
+                                                    theme.muted,
+                                                    &theme,
+                                                    cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                                        this.wc_open_menu = None;
+                                                        this.wc_menu_pos = None;
+                                                        cx.write_to_clipboard(ClipboardItem::new_string(revert_cmd.to_string()));
+                                                        this.showcase_toast(ToastKind::Info, "Đã sao chép lệnh hoàn tác.", cx);
+                                                        cx.notify();
+                                                    }),
+                                                ),
+                                            ]
+                                        } else {
+                                            Vec::new()
+                                        };
+                                        self.wc_more_menu_wrap(id, tw_items, &theme, cx)
+                                    }),
                             ),
                     )
                     .child(
@@ -11036,13 +11461,59 @@ impl AppView {
         for app in crate::modules::windows_care::WINGET_CATALOG {
             let id = app.id;
             let checked = self.wc_selected_winget.contains(id);
+            let wg_items = if self.wc_open_menu == Some(id) {
+                vec![
+                    crate::components::dropdown_menu::menu_item(
+                        format!("wc-wg-ctx-sel-{id}"),
+                        if checked { "Bỏ chọn" } else { "Chọn cài đặt" },
+                        theme.text,
+                        &theme,
+                        cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.wc_open_menu = None;
+                            this.wc_menu_pos = None;
+                            if this.wc_selected_winget.contains(id) {
+                                this.wc_selected_winget.remove(id);
+                            } else {
+                                this.wc_selected_winget.insert(id);
+                            }
+                            cx.notify();
+                        }),
+                    ),
+                    crate::components::dropdown_menu::menu_item(
+                        format!("wc-wg-ctx-copy-{id}"),
+                        "Sao chép Winget ID",
+                        theme.muted,
+                        &theme,
+                        cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.wc_open_menu = None;
+                            this.wc_menu_pos = None;
+                            cx.write_to_clipboard(ClipboardItem::new_string(id.to_string()));
+                            this.showcase_toast(ToastKind::Info, format!("Đã sao chép: {id}"), cx);
+                            cx.notify();
+                        }),
+                    ),
+                ]
+            } else {
+                Vec::new()
+            };
+            let wg_more = self.wc_more_menu_wrap(id, wg_items, &theme, cx);
             grid = grid.child(
                 div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
                     .px(px(10.))
                     .py(px(6.))
                     .border_1()
                     .border_color(if checked { theme.accent } else { theme.border })
                     .bg(theme.bg_alt)
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                            this.open_wc_context_menu_at(id, Some(ev.position), cx);
+                            cx.stop_propagation();
+                        }),
+                    )
                     .child(
                         widgets::checkbox(
                             format!("wc-wg-{id}"),
@@ -11060,7 +11531,8 @@ impl AppView {
                             }
                             cx.notify();
                         })),
-                    ),
+                    )
+                    .child(wg_more),
             );
         }
         winget_card = winget_card.child(grid);
@@ -13417,40 +13889,136 @@ impl AppView {
             ));
         }
         for usage in &self.storage_usage {
+            let label = usage.category.label();
+            let path = usage.path.clone();
+            let path_str = usage.path.display().to_string();
+            let exists = usage.exists;
+            let cleanup_ok = usage.category.is_cleanup_eligible();
+            let res_items = if self.wc_open_menu == Some(label) {
+                let p_open = path.clone();
+                let p_copy = path_str.clone();
+                let mut items = vec![
+                    crate::components::dropdown_menu::menu_item(
+                        format!("res-ctx-open-{label}"),
+                        "Mở thư mục",
+                        if exists { theme.text } else { theme.muted },
+                        &theme,
+                        cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.wc_open_menu = None;
+                            this.wc_menu_pos = None;
+                            if exists {
+                                if let Err(err) = crate::modules::windows_care::open_target_folder(
+                                    "resources",
+                                    Some(&p_open),
+                                ) {
+                                    this.showcase_toast(ToastKind::Danger, err, cx);
+                                }
+                            } else {
+                                this.showcase_toast(
+                                    ToastKind::Info,
+                                    "Thư mục chưa được tạo trên ổ đĩa.",
+                                    cx,
+                                );
+                            }
+                            cx.notify();
+                        }),
+                    ),
+                    crate::components::dropdown_menu::menu_item(
+                        format!("res-ctx-copy-{label}"),
+                        "Sao chép đường dẫn",
+                        theme.muted,
+                        &theme,
+                        cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.wc_open_menu = None;
+                            this.wc_menu_pos = None;
+                            cx.write_to_clipboard(ClipboardItem::new_string(p_copy.clone()));
+                            this.showcase_toast(ToastKind::Info, "Đã sao chép đường dẫn.", cx);
+                            cx.notify();
+                        }),
+                    ),
+                    crate::components::dropdown_menu::menu_item(
+                        format!("res-ctx-rescan-{label}"),
+                        "Quét lại dung lượng",
+                        theme.text,
+                        &theme,
+                        cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.wc_open_menu = None;
+                            this.wc_menu_pos = None;
+                            this.rescan_storage_action(cx);
+                            cx.notify();
+                        }),
+                    ),
+                ];
+                if cleanup_ok {
+                    items.push(crate::components::dropdown_menu::menu_item(
+                        format!("res-ctx-clean-{label}"),
+                        "Dọn dẹp dữ liệu tạm",
+                        theme.danger,
+                        &theme,
+                        cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.wc_open_menu = None;
+                            this.wc_menu_pos = None;
+                            this.request_cleanup(cx);
+                            cx.notify();
+                        }),
+                    ));
+                }
+                items
+            } else {
+                Vec::new()
+            };
+            let more_wrap = self.wc_more_menu_wrap(label, res_items, &theme, cx);
             storage = storage.child(
                 div()
                     .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(card::status_row(
-                        usage.category.label(),
-                        crate::i18n::t(lang, "resources.usage_row")
-                            .replacen("{}", &widgets::format_bytes(usage.bytes), 1)
-                            .replacen("{}", &usage.files.to_string(), 1)
-                            .replacen(
-                                "{}",
-                                if usage.exists {
-                                    ""
-                                } else {
-                                    crate::i18n::t(lang, "resources.not_created")
-                                },
-                                1,
-                            )
-                            .replacen(
-                                "{}",
-                                if usage.category.is_cleanup_eligible() {
-                                    crate::i18n::t(lang, "resources.cleanup_eligible")
-                                } else {
-                                    crate::i18n::t(lang, "resources.preserved")
-                                },
-                                1,
-                            ),
-                        &theme,
-                    ))
-                    .child(div().px(px(4.)).child(caption(
-                        widgets::truncate(&usage.path.display().to_string(), 72),
-                        &theme,
-                    ))),
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                            this.open_wc_context_menu_at(label, Some(ev.position), cx);
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(card::status_row(
+                                label,
+                                crate::i18n::t(lang, "resources.usage_row")
+                                    .replacen("{}", &widgets::format_bytes(usage.bytes), 1)
+                                    .replacen("{}", &usage.files.to_string(), 1)
+                                    .replacen(
+                                        "{}",
+                                        if exists {
+                                            ""
+                                        } else {
+                                            crate::i18n::t(lang, "resources.not_created")
+                                        },
+                                        1,
+                                    )
+                                    .replacen(
+                                        "{}",
+                                        if cleanup_ok {
+                                            crate::i18n::t(lang, "resources.cleanup_eligible")
+                                        } else {
+                                            crate::i18n::t(lang, "resources.preserved")
+                                        },
+                                        1,
+                                    ),
+                                &theme,
+                            ))
+                            .child(div().px(px(4.)).child(caption(
+                                widgets::truncate(&path_str, 72),
+                                &theme,
+                            ))),
+                    )
+                    .child(more_wrap),
             );
         }
         section = section.child(storage);

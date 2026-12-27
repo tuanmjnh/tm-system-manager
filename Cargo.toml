@@ -9,7 +9,7 @@ default-members = ["."]
 resolver = "2"
 
 [workspace.package]
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 license = "MIT"
 
@@ -31,7 +31,7 @@ tm-core = { path = "crates/tm-core" }
 
 [package]
 name = "tm-system-manager"
-version = "0.1.0"
+version.workspace = true
 edition = "2021"
 
 [dependencies]

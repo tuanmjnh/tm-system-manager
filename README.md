@@ -57,6 +57,29 @@ The Google Sheets / Apps Script backend lives in [`apps-script/`](apps-script/RE
 
 Every main module keeps its primary page clean and focused on core operations. Per-module paths, versions, tool downloads, webhooks, and policies live inside each module's header **Settings / Tools slideover**.
 
+## Versioning (Cargo Workspace)
+
+The root app and all sub-crates (`tm-domain`, `tm-platform`, `tm-core`) share a single version from `[workspace.package]` in `Cargo.toml` (`version.workspace = true`). At runtime, `APP_VERSION` reads `env!("CARGO_PKG_VERSION")` automatically for the sidebar, About dialog, and updater.
+
+- **One-command bump (works with or without `cargo-edit`):**
+  ```powershell
+  .\scripts\bump-version.ps1 patch          # 0.1.1 -> 0.1.2
+  .\scripts\bump-version.ps1 minor          # 0.1.1 -> 0.2.0
+  .\scripts\bump-version.ps1 major          # 0.1.1 -> 1.0.0
+  .\scripts\bump-version.ps1 -Set 0.2.5     # set explicit semver
+  ```
+- **Direct `cargo-edit` CLI** (install once with `cargo install cargo-edit`):
+  ```powershell
+  cargo set-version --workspace --bump patch
+  cargo set-version --workspace --bump minor
+  cargo set-version --workspace --bump major
+  cargo set-version --workspace 0.2.5
+  ```
+- Rebuild after bumping so the new version is embedded in the binary:
+  ```powershell
+  cargo build --release
+  ```
+
 ## Verification & Commands
 
 - Rust checks: `cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace --quiet`
