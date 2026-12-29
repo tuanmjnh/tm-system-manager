@@ -6416,6 +6416,16 @@ impl AppView {
                 let prod_stop_info = active_prod_run
                     .as_ref()
                     .and_then(|r| r.pid.map(|pid| (r.id, pid)));
+                let dev_open_port = if active_dev_run.is_some() {
+                    display_dev_port
+                } else {
+                    None
+                };
+                let prod_open_port = if active_prod_run.is_some() {
+                    display_prod_port
+                } else {
+                    None
+                };
                 let dev_item_label = if dev_stop_info.is_some() {
                     "app_mgr.stop_dev"
                 } else {
@@ -6460,6 +6470,74 @@ impl AppView {
                                     .flex()
                                     .flex_col()
                                     .gap(px(2.))
+                                    .when_some(dev_open_port, |d, port| {
+                                        let label_txt = format!("Mở trình duyệt Dev (:{port})");
+                                        d.child(
+                                            div()
+                                                .id(format!("am-m-open-dev-{}", proj.name))
+                                                .cursor_pointer()
+                                                .w_full()
+                                                .px(px(10.))
+                                                .py(px(7.))
+                                                .rounded(theme.r(4.))
+                                                .hover(|s| s.bg(theme.bg_alt))
+                                                .text_size(px(12.))
+                                                .text_color(theme.accent)
+                                                .child(label_txt)
+                                                .on_click(cx.listener(
+                                                    move |this, _: &ClickEvent, _, cx| {
+                                                        this.app_mgr_open_menu = None;
+                                                        this.app_mgr_menu_pos = None;
+                                                        if let Err(err) =
+                                                            crate::modules::app_manager::open_localhost_port(
+                                                                port,
+                                                            )
+                                                        {
+                                                            this.showcase_toast(
+                                                                ToastKind::Danger,
+                                                                err,
+                                                                cx,
+                                                            );
+                                                        }
+                                                        cx.notify();
+                                                    },
+                                                )),
+                                        )
+                                    })
+                                    .when_some(prod_open_port, |d, port| {
+                                        let label_txt = format!("Mở trình duyệt Prod (:{port})");
+                                        d.child(
+                                            div()
+                                                .id(format!("am-m-open-prod-{}", proj.name))
+                                                .cursor_pointer()
+                                                .w_full()
+                                                .px(px(10.))
+                                                .py(px(7.))
+                                                .rounded(theme.r(4.))
+                                                .hover(|s| s.bg(theme.bg_alt))
+                                                .text_size(px(12.))
+                                                .text_color(theme.success)
+                                                .child(label_txt)
+                                                .on_click(cx.listener(
+                                                    move |this, _: &ClickEvent, _, cx| {
+                                                        this.app_mgr_open_menu = None;
+                                                        this.app_mgr_menu_pos = None;
+                                                        if let Err(err) =
+                                                            crate::modules::app_manager::open_localhost_port(
+                                                                port,
+                                                            )
+                                                        {
+                                                            this.showcase_toast(
+                                                                ToastKind::Danger,
+                                                                err,
+                                                                cx,
+                                                            );
+                                                        }
+                                                        cx.notify();
+                                                    },
+                                                )),
+                                        )
+                                    })
                                     .child(menu_item(format!("am-m-dev-{}", proj.name), dev_item_label, dev_item_color).on_click(
                                         cx.listener(move |this, _: &ClickEvent, _window, cx| {
                                             this.app_mgr_open_menu = None;
@@ -7056,40 +7134,76 @@ impl AppView {
                                         })
                                         .when(active_dev_run.is_some() || active_prod_run.is_some(), |d| {
                                             d.when(active_dev_run.is_some(), |d| {
+                                                let dev_lbl = match (display_dev_port, &dev_ram_text) {
+                                                    (Some(p), Some(ram)) => format!("Dev :{p} · {ram}"),
+                                                    (Some(p), None) => format!("Dev :{p}"),
+                                                    (None, Some(ram)) => format!("Dev · {ram}"),
+                                                    (None, None) => "Dev".to_string(),
+                                                };
                                                 d.child(
                                                     div()
+                                                        .id(format!("am-open-dev-{}", proj.name))
                                                         .flex()
                                                         .items_center()
                                                         .gap(px(4.))
+                                                        .when(display_dev_port.is_some(), |el| {
+                                                            el.cursor_pointer()
+                                                                .hover(|s| s.underline())
+                                                                .on_click(cx.listener(
+                                                                    move |this, _: &ClickEvent, _, cx| {
+                                                                        if let Some(p) = display_dev_port {
+                                                                            if let Err(err) = crate::modules::app_manager::open_localhost_port(p) {
+                                                                                this.showcase_toast(ToastKind::Danger, err, cx);
+                                                                            }
+                                                                            cx.stop_propagation();
+                                                                        }
+                                                                    },
+                                                                ))
+                                                        })
                                                         .child(icon(Icon::Rocket, 11.0, theme.accent))
                                                         .child(
                                                             div()
                                                                 .text_size(px(10.))
                                                                 .font_weight(FontWeight::MEDIUM)
                                                                 .text_color(theme.accent)
-                                                                .child(match &dev_ram_text {
-                                                                    Some(ram) => format!("Dev · {ram}"),
-                                                                    None => "Dev".to_string(),
-                                                                }),
+                                                                .child(dev_lbl),
                                                         ),
                                                 )
                                             })
                                             .when(active_prod_run.is_some(), |d| {
+                                                let prod_lbl = match (display_prod_port, &prod_ram_text) {
+                                                    (Some(p), Some(ram)) => format!("Prod :{p} · {ram}"),
+                                                    (Some(p), None) => format!("Prod :{p}"),
+                                                    (None, Some(ram)) => format!("Prod · {ram}"),
+                                                    (None, None) => "Prod".to_string(),
+                                                };
                                                 d.child(
                                                     div()
+                                                        .id(format!("am-open-prod-{}", proj.name))
                                                         .flex()
                                                         .items_center()
                                                         .gap(px(4.))
+                                                        .when(display_prod_port.is_some(), |el| {
+                                                            el.cursor_pointer()
+                                                                .hover(|s| s.underline())
+                                                                .on_click(cx.listener(
+                                                                    move |this, _: &ClickEvent, _, cx| {
+                                                                        if let Some(p) = display_prod_port {
+                                                                            if let Err(err) = crate::modules::app_manager::open_localhost_port(p) {
+                                                                                this.showcase_toast(ToastKind::Danger, err, cx);
+                                                                            }
+                                                                            cx.stop_propagation();
+                                                                        }
+                                                                    },
+                                                                ))
+                                                        })
                                                         .child(icon(Icon::ShieldCheck, 11.0, theme.success))
                                                         .child(
                                                             div()
                                                                 .text_size(px(10.))
                                                                 .font_weight(FontWeight::MEDIUM)
                                                                 .text_color(theme.success)
-                                                                .child(match &prod_ram_text {
-                                                                    Some(ram) => format!("Prod · {ram}"),
-                                                                    None => "Prod".to_string(),
-                                                                }),
+                                                                .child(prod_lbl),
                                                         ),
                                                 )
                                             })
@@ -17082,11 +17196,54 @@ impl AppView {
                 }
                 card = card.child(tree);
             }
+            let open_browser_opt = if matches!(
+                r.status,
+                crate::modules::app_manager::ProcessRunStatus::Running
+            ) {
+                let dev_port = self
+                    .app_mgr_deploy_configs
+                    .get(&r.app_key)
+                    .and_then(|c| c.dev_port)
+                    .or_else(|| {
+                        self.app_mgr_projects
+                            .iter()
+                            .find(|p| p.path.display().to_string() == r.app_key)
+                            .and_then(|p| crate::modules::app_manager::suggested_dev_port(&p.stacks))
+                    });
+                let port = match r.kind {
+                    crate::modules::app_manager::ProcessRunKind::Dev => dev_port,
+                    crate::modules::app_manager::ProcessRunKind::Prod => {
+                        crate::modules::app_manager::effective_prod_port(
+                            dev_port,
+                            self.app_mgr_ws.prod_port_offset,
+                        )
+                    }
+                    crate::modules::app_manager::ProcessRunKind::BuildDeploy => None,
+                };
+                port.map(|p| {
+                    widgets::icon_button(
+                        format!("am-sl-open-{}", r.id),
+                        Icon::Globe,
+                        format!("Mở http://localhost:{p}"),
+                        &theme,
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                        if let Err(err) = crate::modules::app_manager::open_localhost_port(p) {
+                            this.showcase_toast(ToastKind::Danger, err, cx);
+                        }
+                        cx.notify();
+                    }))
+                })
+            } else {
+                None
+            };
+
             card = card.child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(6.))
+                    .when_some(open_browser_opt, |d, b| d.child(b))
                     .when_some(stop_btn_opt, |d, b| d.child(b))
                     .child(log_btn),
             );

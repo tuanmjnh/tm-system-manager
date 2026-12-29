@@ -294,6 +294,27 @@ pub fn open_folder(path: &Path) {
     }
 }
 
+/// Opens `http://localhost:<port>` in the system default browser.
+pub fn open_localhost_port(port: u16) -> Result<(), String> {
+    let url = format!("http://localhost:{port}");
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new("cmd.exe")
+            .args(["/C", "start", "", &url])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("Không mở được {url}: {e}"))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = url;
+        Err("Chỉ hỗ trợ mở trình duyệt trên Windows.".into())
+    }
+}
+
 /// Builds a Windows cmd prefix that sets `PORT` and `NITRO_PORT` for side-by-side Dev/Prod runs.
 pub fn format_port_env_prefix(port: Option<u16>) -> String {
     match port {
