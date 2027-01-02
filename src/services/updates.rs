@@ -255,17 +255,28 @@ impl UpdateManager {
     }
 
     pub fn tick(&mut self) {
-        match self.phase {
-            UpdatePhase::Downloading => {
-                self.progress = (self.progress + 0.1).min(1.0);
-                if self.progress >= 1.0 {
-                    self.phase = UpdatePhase::ReadyToInstall;
-                }
-            }
-            UpdatePhase::Installing if !self.install_pending => {
-                self.phase = UpdatePhase::WaitingForRestart;
-            }
-            _ => {}
+        if self.phase == UpdatePhase::Installing && !self.install_pending {
+            self.phase = UpdatePhase::WaitingForRestart;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tick_does_not_fake_download_completion() {
+        let mut mgr = UpdateManager::new(
+            Version::parse("0.1.5").unwrap(),
+            Channel::Stable,
+        );
+        mgr.start_download().unwrap();
+        mgr.set_progress(0.25);
+        for _ in 0..20 {
+            mgr.tick();
+        }
+        assert_eq!(mgr.phase(), UpdatePhase::Downloading);
+        assert!((mgr.progress() - 0.25).abs() < f32::EPSILON);
     }
 }

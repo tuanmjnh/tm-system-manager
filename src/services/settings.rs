@@ -222,7 +222,7 @@ impl Default for Settings {
             logs_max_files: 7,
             logs_max_file_mb: 10,
             update_provider: UpdateProvider::GithubReleases,
-            github_repo: String::new(),
+            github_repo: "tuanmjnh/tm-system-manager".to_string(),
             manifest_url: String::new(),
             trusted_public_key: crate::services::trusted_key::trusted_public_key()
                 .trim()

@@ -6,7 +6,7 @@
   #define AppName "TM System Manager"
 #endif
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #define AppVersion "0.1.5"
 #endif
 #ifndef AppExe
   #define AppExe "tm-system-manager.exe"
@@ -15,7 +15,7 @@
   #define AppIcon "..\assets\icons\icon.ico"
 #endif
 #ifndef ReleaseDir
-  #define ReleaseDir "..\..\target\release"
+  #define ReleaseDir "..\target\release"
 #endif
 #ifndef OutputDir
   #define OutputDir "..\dist"

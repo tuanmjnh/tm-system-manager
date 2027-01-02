@@ -513,13 +513,9 @@ impl UpdateProviderTrait for SignedManifestProvider {
 struct GithubRelease {
     tag_name: String,
     #[serde(default)]
-    body: Option<String>,
-    #[serde(default)]
     draft: bool,
     #[serde(default)]
     prerelease: bool,
-    #[serde(default)]
-    published_at: Option<String>,
     #[serde(default)]
     assets: Vec<GithubAsset>,
 }
@@ -590,18 +586,8 @@ impl UpdateProviderTrait for GithubReleasesProvider {
             "application/json",
             MAX_MANIFEST_BYTES,
         )?;
-        let mut manifest: ReleaseManifest = serde_json::from_str(&manifest_text)
+        let manifest: ReleaseManifest = serde_json::from_str(&manifest_text)
             .map_err(|error| UpdateError::InvalidJson(error.to_string()))?;
-        if manifest.notes.is_empty() {
-            if let Some(body) = &release.body {
-                manifest.notes = body.clone();
-            }
-        }
-        if manifest.published_at.is_empty() {
-            if let Some(published) = &release.published_at {
-                manifest.published_at = published.clone();
-            }
-        }
         Ok(manifest)
     }
 }
@@ -778,7 +764,7 @@ pub struct InstallPlan {
 }
 
 /// Build the platform installer command for a package path.
-/// Windows: `.msi` (msiexec passive) or NSIS `.exe` (silent /S).
+/// Windows: `.msi` (msiexec passive) or Inno Setup `.exe` (silent).
 /// macOS: `.pkg` (installer). Linux: `.deb` (pkexec dpkg) or `.rpm` (pkexec rpm).
 #[allow(dead_code)]
 pub fn plan_install(platform: &str, package_path: &Path) -> Result<InstallPlan, UpdateError> {
@@ -802,7 +788,12 @@ pub fn plan_install(platform: &str, package_path: &Path) -> Result<InstallPlan, 
             }),
             "exe" => Ok(InstallPlan {
                 program: package_path.to_path_buf(),
-                args: vec!["/S".into()],
+                args: vec![
+                    "/VERYSILENT".into(),
+                    "/SUPPRESSMSGBOXES".into(),
+                    "/NORESTART".into(),
+                    "/CLOSEAPPLICATIONS".into(),
+                ],
                 needs_elevation: true,
             }),
             other => Err(UpdateError::InstallerUnavailable(format!(
@@ -1047,7 +1038,15 @@ mod tests {
         assert_eq!(windows_msi.program, PathBuf::from("msiexec.exe"));
         assert!(windows_msi.args.contains(&"/passive".to_string()));
         let windows_exe = plan_install("windows", Path::new("C:/updates/app.exe")).unwrap();
-        assert_eq!(windows_exe.args, vec!["/S".to_string()]);
+        assert_eq!(
+            windows_exe.args,
+            vec![
+                "/VERYSILENT".to_string(),
+                "/SUPPRESSMSGBOXES".to_string(),
+                "/NORESTART".to_string(),
+                "/CLOSEAPPLICATIONS".to_string(),
+            ]
+        );
         assert!(plan_install("windows", Path::new("C:/updates/app.bin")).is_err());
 
         let mac_pkg = plan_install("macos", Path::new("/tmp/app.pkg")).unwrap();

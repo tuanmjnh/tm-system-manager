@@ -1,0 +1,132 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    name: Rust (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux GUI dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libwayland-dev \
+            libxcb1-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libfontconfig1-dev \
+            libfreetype-dev \
+            libssl-dev \
+            libvulkan-dev \
+            libasound2-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Cargo check
+        run: cargo check --workspace
+
+      - name: Run Rust unit tests
+        run: cargo test --workspace
+
+      - name: Run Clippy (Windows)
+        if: runner.os == 'Windows'
+        run: cargo clippy --workspace --all-targets
+
+  powershell-and-safety:
+    name: PowerShell & Registry Safety (Windows)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check no unguarded New-Item -Path on Registry
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $hits = Get-ChildItem -Path src, crates, powershell, scripts, installer -Recurse -File -Exclude *.png,*.ico,*.jpg,*.lock |
+            Select-String -Pattern "New-Item\s+-Path\s+"
+          $bad = 0
+          foreach ($h in $hits) {
+            if ($h.Path -like '*windows_care.rs' -and $h.Line -match 'let needle =') { continue }
+            $lines = Get-Content $h.Path
+            $start = [Math]::Max(0, $h.LineNumber - 2)
+            $ctx = $lines[$start..($h.LineNumber - 1)] -join ' '
+            if ($ctx -notmatch 'Test-Path') {
+              Write-Host "::error file=$($h.Path),line=$($h.LineNumber)::Unguarded New-Item -Path (wipes existing registry keys): $($h.Line.Trim())"
+              $bad++
+            }
+          }
+          if ($bad -gt 0) {
+            throw "Found $bad unguarded New-Item -Path occurrence(s)."
+          }
+          Write-Host "OK: 0 unguarded New-Item -Path occurrences."
+
+      - name: Parse PowerShell AST
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $files = Get-ChildItem -Path powershell/src -Recurse -Filter *.ps1
+          $files += Get-Item powershell/dist/TM-WinCare-AIO.ps1
+          $totalErrors = 0
+          foreach ($f in $files) {
+            $tokens = $null; $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$tokens, [ref]$errors)
+            if ($errors.Count -gt 0) {
+              $errors | ForEach-Object { Write-Host "::error file=$($f.FullName)::AST error: $_" }
+              $totalErrors += $errors.Count
+            }
+          }
+          $cmdRaw = [System.IO.File]::ReadAllText((Resolve-Path "powershell/dist/TM-WinCare-AIO.cmd"), [System.Text.Encoding]::UTF8)
+          $idx = $cmdRaw.IndexOf('#_POWERSHELL_START_#')
+          if ($idx -lt 0) { throw "Missing #_POWERSHELL_START_# marker in TM-WinCare-AIO.cmd" }
+          $tokens = $null; $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseInput($cmdRaw.Substring($idx), [ref]$tokens, [ref]$errors)
+          if ($errors.Count -gt 0) {
+            $errors | ForEach-Object { Write-Host "::error file=powershell/dist/TM-WinCare-AIO.cmd::AST error: $_" }
+            $totalErrors += $errors.Count
+          }
+          if ($totalErrors -gt 0) {
+            throw "PowerShell AST validation failed with $totalErrors error(s)."
+          }
+          Write-Host "OK: all PowerShell scripts parsed with 0 errors."
+
+      - name: Run PowerShell unit test suites
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($t in @("CoreTests.ps1", "ModuleTests.ps1", "UpdateManagerTests.ps1")) {
+            Write-Host "=== Running $t ==="
+            & pwsh -NoProfile -ExecutionPolicy Bypass -File "powershell/tests/Unit/$t"
+            if ($LASTEXITCODE -ne 0) { throw "$t failed with exit code $LASTEXITCODE" }
+          }

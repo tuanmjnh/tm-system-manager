@@ -1,0 +1,320 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (e.g. v0.1.5)"
+        required: false
+        type: string
+  workflow_call:
+    inputs:
+      tag:
+        description: "Release tag to publish (e.g. v0.1.5)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: windows-x86_64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            platform: windows
+            arch: x86_64
+          - label: macos-aarch64
+            os: macos-latest
+            target: aarch64-apple-darwin
+            platform: macos
+            arch: aarch64
+          - label: linux-x86_64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            platform: linux
+            arch: x86_64
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version and tag
+        id: meta
+        shell: pwsh
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = if (-not [string]::IsNullOrWhiteSpace($env:INPUT_TAG)) { $env:INPUT_TAG } else { $env:REF_NAME }
+          if (-not $tag.StartsWith('v')) {
+            $cargo = Get-Content Cargo.toml -Raw
+            if ($cargo -match '(?ms)\[workspace\.package\].*?^version\s*=\s*"([^"]+)"') {
+              $tag = "v$($Matches[1])"
+            } else {
+              throw "Could not determine release tag or workspace version."
+            }
+          }
+          $version = $tag.TrimStart('v')
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Release tag=$tag version=$version"
+
+      - name: Install Linux GUI dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libwayland-dev \
+            libxcb1-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libfontconfig1-dev \
+            libfreetype-dev \
+            libssl-dev \
+            libvulkan-dev \
+            libasound2-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        env:
+          TM_UPDATE_PUBLIC_KEY: ${{ vars.TM_UPDATE_PUBLIC_KEY }}
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Package Windows artifacts (Installer + Portable + PowerShell)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Path dist -Force | Out-Null
+          New-Item -ItemType Directory -Path dist-helper -Force | Out-Null
+          $bin = "target\$env:TARGET\release\tm-system-manager.exe"
+          if (-not (Test-Path $bin)) { throw "Missing built binary: $bin" }
+          Copy-Item $bin "dist-helper\tm-system-manager.exe" -Force
+
+          # Portable zip
+          $stage = "target\portable-stage"
+          if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+          Copy-Item $bin $stage
+          Copy-Item README.md $stage
+          $portable = "dist\TM-System-Manager-$env:VERSION-windows-x86_64-portable.zip"
+          Compress-Archive -Path "$stage\*" -DestinationPath $portable -CompressionLevel Optimal -Force
+
+          # Inno Setup installer
+          $iscc = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+          if (-not $iscc) {
+            $defaultIscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+            if (Test-Path $defaultIscc) {
+              $iscc = Get-Item $defaultIscc
+            } else {
+              choco install innosetup -y --no-progress
+              $iscc = Get-Item $defaultIscc
+            }
+          }
+          $isccPath = if ($iscc.Source) { $iscc.Source } else { $iscc.FullName }
+          $releaseDir = (Resolve-Path "target\$env:TARGET\release").Path
+          $outputDir = (Resolve-Path "dist").Path
+          & $isccPath "/DAppVersion=$env:VERSION" "/DReleaseDir=$releaseDir" "/DOutputDir=$outputDir" "installer\windows.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
+
+          # Bundle standalone PowerShell toolkit files if present
+          foreach ($psFile in @(
+            "powershell\dist\TM-WinCare-AIO.ps1",
+            "powershell\dist\TM-WinCare-AIO.cmd",
+            "powershell\dist\Check-License.ps1",
+            "powershell\dist\Check-License.cmd"
+          )) {
+            if (Test-Path $psFile) { Copy-Item $psFile "dist\" -Force }
+          }
+
+          Get-ChildItem dist -File | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)" | Out-File -FilePath "$($_.FullName).sha256" -Encoding ascii -NoNewline
+          }
+
+      - name: Package Unix artifacts (macOS / Linux)
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          TARGET: ${{ matrix.target }}
+          LABEL: ${{ matrix.label }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          bin="target/${TARGET}/release/tm-system-manager"
+          test -f "$bin"
+          archive="dist/TM-System-Manager-${VERSION}-${LABEL}.tar.gz"
+          tar -czf "$archive" -C "target/${TARGET}/release" tm-system-manager -C "${GITHUB_WORKSPACE}" README.md
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "$archive" | awk '{print $1 "  " $2}' | sed 's|dist/||' > "${archive}.sha256"
+          else
+            shasum -a 256 "$archive" | awk '{print $1 "  " $2}' | sed 's|dist/||' > "${archive}.sha256"
+          fi
+
+      - name: Upload release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.label }}
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Upload update-tool helper (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: update-tool-helper
+          path: dist-helper/tm-system-manager.exe
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Assemble release directory and SHA256SUMS.txt
+        id: prep
+        shell: pwsh
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = if (-not [string]::IsNullOrWhiteSpace($env:INPUT_TAG)) { $env:INPUT_TAG } else { $env:REF_NAME }
+          if (-not $tag.StartsWith('v')) {
+            $cargo = Get-Content Cargo.toml -Raw
+            if ($cargo -match '(?ms)\[workspace\.package\].*?^version\s*=\s*"([^"]+)"') {
+              $tag = "v$($Matches[1])"
+            } else {
+              throw "Could not determine release tag."
+            }
+          }
+          $version = $tag.TrimStart('v')
+          $channel = if ($version -match 'beta') { 'beta' } elseif ($version -match 'alpha|preview|rc') { 'preview' } else { 'stable' }
+          $isPrerelease = ($channel -ne 'stable').ToString().ToLowerInvariant()
+
+          New-Item -ItemType Directory -Path release-assets -Force | Out-Null
+          Get-ChildItem artifacts -Recurse -File | Where-Object { $_.Directory.Name -ne 'update-tool-helper' } | ForEach-Object {
+            Copy-Item $_.FullName "release-assets\$($_.Name)" -Force
+          }
+
+          $sums = @()
+          Get-ChildItem release-assets -File | Where-Object { $_.Extension -ne '.sha256' -and $_.Name -ne 'SHA256SUMS.txt' } | Sort-Object Name | ForEach-Object {
+            $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            $sums += "$h  $($_.Name)"
+          }
+          $sums -join "`n" | Out-File -FilePath "release-assets\SHA256SUMS.txt" -Encoding ascii
+
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "channel=$channel" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "prerelease=$isPrerelease" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Generate signed update-manifest.json (if TM_UPDATE_PRIVATE_KEY is set)
+        shell: pwsh
+        env:
+          TM_UPDATE_PRIVATE_KEY: ${{ secrets.TM_UPDATE_PRIVATE_KEY }}
+          TAG: ${{ steps.prep.outputs.tag }}
+          VERSION: ${{ steps.prep.outputs.version }}
+          CHANNEL: ${{ steps.prep.outputs.channel }}
+          REPO: ${{ github.repository }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrWhiteSpace($env:TM_UPDATE_PRIVATE_KEY)) {
+            Write-Host "::warning::TM_UPDATE_PRIVATE_KEY secret is not configured; skipping update-manifest.json signing. In-app auto-update requires a signed update-manifest.json."
+            exit 0
+          }
+          $tool = "artifacts\update-tool-helper\tm-system-manager.exe"
+          if (-not (Test-Path $tool)) { throw "Missing update-tool binary: $tool" }
+          $installer = "release-assets\TM-System-Manager-Setup-$env:VERSION.exe"
+          if (-not (Test-Path $installer)) { throw "Missing Windows installer: $installer" }
+
+          $keyFile = Join-Path $env:RUNNER_TEMP "tm-update-signing.key"
+          $descFile = Join-Path $env:RUNNER_TEMP "tm-asset-desc.json"
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+          try {
+            [System.IO.File]::WriteAllText($keyFile, $env:TM_UPDATE_PRIVATE_KEY.Trim(), [System.Text.Encoding]::ASCII)
+            $p1 = Start-Process -FilePath $tool -ArgumentList @("update-tool", "sign-asset", $keyFile, $installer, $descFile) -Wait -PassThru -NoNewWindow
+            if ($p1.ExitCode -ne 0 -or -not (Test-Path $descFile)) { throw "update-tool sign-asset failed (exit $($p1.ExitCode))" }
+            $assetDesc = Get-Content $descFile -Raw -Encoding UTF8 | ConvertFrom-Json
+
+            $manifestPath = (Join-Path (Resolve-Path "release-assets").Path "update-manifest.json")
+            $manifest = [ordered]@{
+              schema_version = 1
+              application_id = "com.tm.system-manager"
+              channel        = $env:CHANNEL
+              version        = $env:VERSION
+              published_at   = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+              mandatory      = $false
+              rollout        = 100
+              notes          = "Release $env:TAG"
+              assets         = @(
+                [ordered]@{
+                  platform  = "windows"
+                  arch      = "x86_64"
+                  url       = "https://github.com/$env:REPO/releases/download/$env:TAG/TM-System-Manager-Setup-$env:VERSION.exe"
+                  size      = [uint64]$assetDesc.size
+                  sha256    = [string]$assetDesc.sha256
+                  signature = [string]$assetDesc.signature
+                }
+              )
+            }
+            [System.IO.File]::WriteAllText($manifestPath, ($manifest | ConvertTo-Json -Depth 6), $utf8NoBom)
+            $p2 = Start-Process -FilePath $tool -ArgumentList @("update-tool", "sign-manifest", $keyFile, $manifestPath) -Wait -PassThru -NoNewWindow
+            if ($p2.ExitCode -ne 0) { throw "update-tool sign-manifest failed (exit $($p2.ExitCode))" }
+            Write-Host "OK: Signed $manifestPath"
+          } finally {
+            if (Test-Path $keyFile) { Remove-Item $keyFile -Force }
+            if (Test-Path $descFile) { Remove-Item $descFile -Force }
+          }
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.prep.outputs.tag }}
+          name: TM System Manager ${{ steps.prep.outputs.tag }}
+          prerelease: ${{ steps.prep.outputs.prerelease }}
+          generate_release_notes: true
+          files: release-assets/*

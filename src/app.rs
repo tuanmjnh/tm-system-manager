@@ -1600,6 +1600,11 @@ impl AppView {
                         self.updates
                             .fail_download(record.error.clone().unwrap_or_default());
                     }
+                    DownloadState::Cancelled => {
+                        self.update_pending_download = None;
+                        self.updates
+                            .fail_download("Download cancelled".to_string());
+                    }
                     _ => {
                         if let Some(progress) = record.progress_fraction() {
                             self.updates.set_progress(progress);
@@ -1611,7 +1616,13 @@ impl AppView {
         if self.settings.auto_download_updates
             && self.updates.phase() == UpdatePhase::UpdateAvailable
         {
-            let _ = self.updates.start_download();
+            match self.enqueue_update_download() {
+                Ok(()) => self.push_toast(
+                    ToastKind::Info,
+                    tick("toast.downloading_update").to_string(),
+                ),
+                Err(err) => self.push_toast(ToastKind::Warning, err),
+            }
         }
         if self.tick_count.is_multiple_of(2) {
             self.resources.collect_sample();
@@ -1966,8 +1977,11 @@ impl AppView {
             manifest_url: self.settings.manifest_url.clone(),
             trusted_public_key: self.settings.trusted_public_key.clone(),
         };
+        let rollout_seed = std::env::var("COMPUTERNAME")
+            .or_else(|_| std::env::var("HOSTNAME"))
+            .unwrap_or_else(|_| "tm-system-manager".to_string());
         self.update_service
-            .check_in_background(&settings, APP_VERSION, "gpui-template");
+            .check_in_background(&settings, APP_VERSION, &rollout_seed);
         self.push_toast(
             ToastKind::Info,
             format!(
@@ -1979,36 +1993,28 @@ impl AppView {
         cx.notify();
     }
 
-    fn start_update_download(&mut self, cx: &mut Context<Self>) {
-        if let (Some(_manifest), Some(asset)) = (
+    fn enqueue_update_download(&mut self) -> Result<(), String> {
+        let (Some(_manifest), Some(asset)) = (
             self.updates.pending_manifest(),
             self.updates.pending_asset(),
-        ) {
-            if !asset.url.is_empty() {
-                match self.downloads.manager().enqueue(
-                    &asset.url,
-                    Some(asset.sha256.clone()),
-                    Some(self.downloads.manager().default_destination()),
-                ) {
-                    Ok(id) => {
-                        self.update_pending_download = Some(id);
-                        let _ = self.updates.start_download();
-                        self.push_toast(
-                            ToastKind::Info,
-                            crate::i18n::t(self.settings.language, "toast.downloading_update"),
-                        );
-                        cx.notify();
-                        return;
-                    }
-                    Err(err) => {
-                        self.push_toast(ToastKind::Warning, err);
-                        cx.notify();
-                        return;
-                    }
-                }
-            }
+        ) else {
+            return Err("No update package metadata available; please check again.".to_string());
+        };
+        if asset.url.trim().is_empty() {
+            return Err("Update asset URL is empty.".to_string());
         }
-        match self.updates.start_download() {
+        let id = self.downloads.manager().enqueue(
+            &asset.url,
+            Some(asset.sha256.clone()),
+            Some(self.downloads.manager().default_destination()),
+        )?;
+        self.update_pending_download = Some(id);
+        let _ = self.updates.start_download();
+        Ok(())
+    }
+
+    fn start_update_download(&mut self, cx: &mut Context<Self>) {
+        match self.enqueue_update_download() {
             Ok(()) => self.push_toast(
                 ToastKind::Info,
                 crate::i18n::t(self.settings.language, "toast.downloading_update"),
@@ -2086,29 +2092,37 @@ impl AppView {
     }
 
     fn begin_install(&mut self, cx: &mut Context<Self>) {
+        let (Some(manifest), Some(asset), Some(package_path)) = (
+            self.updates.pending_manifest(),
+            self.updates.pending_asset(),
+            self.update_package_path.clone(),
+        ) else {
+            let msg = "Update package is missing; please download it again.".to_string();
+            self.updates.apply_install_result(Err(msg.clone()));
+            self.push_toast(ToastKind::Danger, msg);
+            cx.notify();
+            return;
+        };
+        if !package_path.exists() {
+            let msg = format!("Update package not found: {}", package_path.display());
+            self.update_package_path = None;
+            self.updates.apply_install_result(Err(msg.clone()));
+            self.push_toast(ToastKind::Danger, msg);
+            cx.notify();
+            return;
+        }
         match self.updates.begin_install() {
             Ok(()) => {
-                if let (Some(manifest), Some(asset), Some(package_path)) = (
-                    self.updates.pending_manifest(),
-                    self.updates.pending_asset(),
-                    self.update_package_path.clone(),
-                ) {
-                    self.update_service.install_in_background(
-                        package_path,
-                        manifest,
-                        asset,
-                        self.settings.trusted_public_key.clone(),
-                    );
-                    self.push_toast(
-                        ToastKind::Info,
-                        crate::i18n::t(self.settings.language, "toast.installing_update"),
-                    );
-                } else {
-                    self.push_toast(
-                        ToastKind::Info,
-                        crate::i18n::t(self.settings.language, "toast.installing_update"),
-                    );
-                }
+                self.update_service.install_in_background(
+                    package_path,
+                    manifest,
+                    asset,
+                    self.settings.trusted_public_key.clone(),
+                );
+                self.push_toast(
+                    ToastKind::Info,
+                    crate::i18n::t(self.settings.language, "toast.installing_update"),
+                );
             }
             Err(err) => self.push_toast(ToastKind::Warning, err),
         }
@@ -2364,20 +2378,10 @@ impl AppView {
                         .replace("{count}", &removed.to_string()),
                 );
             }
-            DialogKind::InstallUpdate => match self.updates.confirm_install() {
-                Ok(()) => {
-                    self.dialog = None;
-                    self.push_toast(
-                        ToastKind::Info,
-                        crate::i18n::t(self.settings.language, "toast.update_prepared"),
-                    );
-                }
-                Err(err) => {
-                    if let Some(active) = &mut self.dialog {
-                        active.error = Some(err.into());
-                    }
-                }
-            },
+            DialogKind::InstallUpdate => {
+                self.dialog = None;
+                self.begin_install(cx);
+            }
             DialogKind::CancelTask(id) => {
                 self.dialog = None;
                 self.task_cancel(id, cx);
@@ -15322,14 +15326,14 @@ impl AppView {
             }
             UpdatePhase::WaitingForRestart => {
                 actions = actions.child(
-                    widgets::button(
-                        "update-restart",
-                        crate::i18n::t(lang, "updates.restart_install"),
+                    widgets::secondary_button(
+                        "update-check",
+                        crate::i18n::t(lang, "updates.check_again"),
                         &theme,
                     )
                     .on_click(cx.listener(
                         |this, _: &ClickEvent, _window, cx| {
-                            this.begin_install(cx);
+                            this.start_update_check(cx);
                         },
                     )),
                 );
