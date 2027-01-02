@@ -246,10 +246,12 @@ pub fn effective_prod_dir(
     app_name: &str,
 ) -> Option<PathBuf> {
     if !cfg.prod_dir.trim().is_empty() {
-        return Some(PathBuf::from(cfg.prod_dir.trim()));
+        return Some(PathBuf::from(cfg.prod_dir.trim().replace('\\', "/")));
     }
     if !ws.default_prod_root.trim().is_empty() {
-        return Some(PathBuf::from(ws.default_prod_root.trim()).join(app_name));
+        return Some(
+            PathBuf::from(ws.default_prod_root.trim().replace('\\', "/")).join(app_name),
+        );
     }
     None
 }
@@ -1329,7 +1331,7 @@ mod tests {
         let default_cfg = AppDeployConfig::default();
         assert_eq!(
             effective_prod_dir(&ws, &default_cfg, "my-app"),
-            Some(PathBuf::from(r"D:\ProdApps\my-app"))
+            Some(PathBuf::from("D:/ProdApps/my-app"))
         );
         let override_cfg = AppDeployConfig {
             prod_dir: r"E:\CustomProd".into(),
@@ -1337,7 +1339,7 @@ mod tests {
         };
         assert_eq!(
             effective_prod_dir(&ws, &override_cfg, "my-app"),
-            Some(PathBuf::from(r"E:\CustomProd"))
+            Some(PathBuf::from("E:/CustomProd"))
         );
     }
 

@@ -22,12 +22,16 @@ pub mod path_serde {
         path.to_string_lossy().replace('\\', "/")
     }
 
+    fn from_json(value: String) -> PathBuf {
+        PathBuf::from(value.replace('\\', "/"))
+    }
+
     pub fn serialize<S: Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(&to_json(path))
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<PathBuf, D::Error> {
-        Ok(PathBuf::from(String::deserialize(deserializer)?))
+        Ok(from_json(String::deserialize(deserializer)?))
     }
 
     pub mod opt {
@@ -48,7 +52,7 @@ pub mod path_serde {
         pub fn deserialize<'de, D: Deserializer<'de>>(
             deserializer: D,
         ) -> Result<Option<PathBuf>, D::Error> {
-            Ok(Option::<String>::deserialize(deserializer)?.map(PathBuf::from))
+            Ok(Option::<String>::deserialize(deserializer)?.map(from_json))
         }
     }
 }
@@ -235,6 +239,7 @@ pub struct AppPathOverrides {
 
 impl AppPathOverrides {
     pub fn set(&mut self, key: PathKey, value: PathBuf) {
+        let value = PathBuf::from(value.to_string_lossy().replace('\\', "/"));
         match key {
             PathKey::Manager => self.manager_root = Some(value),
             PathKey::Staging => self.staging_root = Some(value),
@@ -383,6 +388,7 @@ impl AppRecord {
             .duration_since(UNIX_EPOCH)
             .map(|elapsed| elapsed.as_secs())
             .unwrap_or_default();
+        let source_root = PathBuf::from(source_root.to_string_lossy().replace('\\', "/"));
         Self {
             id,
             name,
