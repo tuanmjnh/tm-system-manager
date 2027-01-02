@@ -12,16 +12,18 @@ pub enum WindowsCareTab {
     Repair,
     Services,
     Tweaks,
+    NetworkPrinter,
     Safety,
 }
 
 impl WindowsCareTab {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Cleanup,
         Self::Security,
         Self::Repair,
         Self::Services,
         Self::Tweaks,
+        Self::NetworkPrinter,
         Self::Safety,
     ];
 
@@ -32,6 +34,7 @@ impl WindowsCareTab {
             Self::Repair => "Sửa lỗi",
             Self::Services => "Dịch vụ",
             Self::Tweaks => "Tối ưu",
+            Self::NetworkPrinter => "Mạng & Máy in",
             Self::Safety => "Sao lưu & PS",
         }
     }
@@ -1321,7 +1324,7 @@ pub struct TweakSpec {
     pub requires_admin: bool,
 }
 
-pub const TWEAK_CATALOG: [TweakSpec; 20] = [
+pub const TWEAK_CATALOG: [TweakSpec; 27] = [
     TweakSpec {
         id: "TWEAK_TELEMETRY",
         category: "Quyền riêng tư",
@@ -1353,10 +1356,10 @@ pub const TWEAK_CATALOG: [TweakSpec; 20] = [
         id: "TWEAK_WIDGETS",
         category: "Giao diện",
         title: "Ẩn nút Widgets trên Taskbar",
-        description: "Giảm chiếm RAM nền của bảng tin Windows Widgets.",
-        apply_cmd: "Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced' -Name TaskbarDa -Value 0 -Type DWord",
-        revert_cmd: "Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced' -Name TaskbarDa -Value 1 -Type DWord",
-        requires_admin: false,
+        description: "Dùng Policy HKLM\\SOFTWARE\\Policies\\Microsoft\\Dsh (tránh lỗi UCPD trên Win11 23H2/24H2).",
+        apply_cmd: "New-Item -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Dsh' -Force | Out-Null; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Dsh' -Name AllowNewsAndInterests -Value 0 -Type DWord",
+        revert_cmd: "Remove-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Dsh' -Name AllowNewsAndInterests -ErrorAction SilentlyContinue",
+        requires_admin: true,
     },
     TweakSpec {
         id: "TWEAK_HIBERNATION",
@@ -1501,6 +1504,69 @@ pub const TWEAK_CATALOG: [TweakSpec; 20] = [
         apply_cmd: "New-Item -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VisualEffects' -Force | Out-Null; Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VisualEffects' -Name VisualFXSetting -Value 3 -Type DWord; Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced' -Name IconsOnly -Value 0 -Type DWord; Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced' -Name TaskbarAnimations -Value 0 -Type DWord; Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced' -Name ListviewShadow -Value 1 -Type DWord; Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced' -Name ListviewAlphaSelect -Value 1 -Type DWord; Set-ItemProperty -Path 'HKCU:\\Control Panel\\Desktop' -Name DragFullWindows -Value '1'; Set-ItemProperty -Path 'HKCU:\\Control Panel\\Desktop' -Name FontSmoothing -Value '2'; Set-ItemProperty -Path 'HKCU:\\Control Panel\\Desktop' -Name FontSmoothingType -Value 2 -Type DWord; Set-ItemProperty -Path 'HKCU:\\Control Panel\\Desktop\\WindowMetrics' -Name MinAnimate -Value '0'",
         revert_cmd: "New-Item -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VisualEffects' -Force | Out-Null; Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VisualEffects' -Name VisualFXSetting -Value 0 -Type DWord; Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced' -Name TaskbarAnimations -Value 1 -Type DWord; Set-ItemProperty -Path 'HKCU:\\Control Panel\\Desktop\\WindowMetrics' -Name MinAnimate -Value '1'",
         requires_admin: false,
+    },
+    TweakSpec {
+        id: "TWEAK_CLASSIC_RIGHT_CLICK",
+        category: "Giao diện",
+        title: "Menu chuột phải đầy đủ kiểu Windows 10 (winutil)",
+        description: "Hiện thẳng menu đầy đủ không cần bấm 'Show more options' (restart Explorer để áp dụng).",
+        apply_cmd: "New-Item -Path 'HKCU:\\Software\\Classes\\CLSID\\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\\InprocServer32' -Force | Out-Null; Set-ItemProperty -Path 'HKCU:\\Software\\Classes\\CLSID\\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\\InprocServer32' -Name '(Default)' -Value ''",
+        revert_cmd: "Remove-Item -Path 'HKCU:\\Software\\Classes\\CLSID\\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}' -Recurse -Force -ErrorAction SilentlyContinue",
+        requires_admin: false,
+    },
+    TweakSpec {
+        id: "TWEAK_TASKBAR_END_TASK",
+        category: "Giao diện",
+        title: "Bật End Task khi chuột phải Taskbar (winutil)",
+        description: "Đóng nhanh ứng dụng bị treo trực tiếp từ Taskbar không cần mở Task Manager.",
+        apply_cmd: "New-Item -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\\TaskbarDeveloperSettings' -Force | Out-Null; Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\\TaskbarDeveloperSettings' -Name TaskbarEndTask -Value 1 -Type DWord",
+        revert_cmd: "Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\\TaskbarDeveloperSettings' -Name TaskbarEndTask -Value 0 -Type DWord",
+        requires_admin: false,
+    },
+    TweakSpec {
+        id: "TWEAK_CONSUMER_FEATURES",
+        category: "Quyền riêng tư",
+        title: "Chặn Windows tự cài app rác/gợi ý (winutil)",
+        description: "Đặt DisableWindowsConsumerFeatures = 1 để Windows không tự cài app quảng cáo.",
+        apply_cmd: "New-Item -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\CloudContent' -Force | Out-Null; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\CloudContent' -Name DisableWindowsConsumerFeatures -Value 1 -Type DWord",
+        revert_cmd: "Remove-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\CloudContent' -Name DisableWindowsConsumerFeatures -ErrorAction SilentlyContinue",
+        requires_admin: true,
+    },
+    TweakSpec {
+        id: "TWEAK_ACTIVITY_HISTORY",
+        category: "Quyền riêng tư",
+        title: "Tắt Activity History (winutil)",
+        description: "Ngăn Windows ghi và đồng bộ lịch sử hoạt động người dùng.",
+        apply_cmd: "New-Item -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\System' -Force | Out-Null; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\System' -Name EnableActivityFeed -Value 0 -Type DWord; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\System' -Name PublishUserActivities -Value 0 -Type DWord; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\System' -Name UploadUserActivities -Value 0 -Type DWord",
+        revert_cmd: "Remove-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\System' -Name EnableActivityFeed,PublishUserActivities,UploadUserActivities -ErrorAction SilentlyContinue",
+        requires_admin: true,
+    },
+    TweakSpec {
+        id: "TWEAK_EXPLORER_AUTO_DISCOVERY",
+        category: "Hiệu năng",
+        title: "Tắt tự đoán loại thư mục trong Explorer (winutil)",
+        description: "Giúp mở thư mục nhiều ảnh/video/code nhanh hơn đáng kể.",
+        apply_cmd: "New-Item -Path 'HKCU:\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\Shell\\Bags\\AllFolders\\Shell' -Force | Out-Null; Set-ItemProperty -Path 'HKCU:\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\Shell\\Bags\\AllFolders\\Shell' -Name FolderType -Value 'NotSpecified'",
+        revert_cmd: "Remove-ItemProperty -Path 'HKCU:\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\Shell\\Bags\\AllFolders\\Shell' -Name FolderType -ErrorAction SilentlyContinue",
+        requires_admin: false,
+    },
+    TweakSpec {
+        id: "TWEAK_LOCATION_TRACKING",
+        category: "Quyền riêng tư",
+        title: "Tắt theo dõi vị trí hệ thống (winutil)",
+        description: "Chặn quyền truy cập vị trí chung của Windows và ứng dụng.",
+        apply_cmd: "New-Item -Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\location' -Force | Out-Null; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\location' -Name Value -Value 'Deny'",
+        revert_cmd: "Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\location' -Name Value -Value 'Allow'",
+        requires_admin: true,
+    },
+    TweakSpec {
+        id: "TWEAK_WPBT",
+        category: "Bảo mật & OEM",
+        title: "Tắt WPBT (ngăn BIOS/OEM tự bơm phần mềm) (winutil)",
+        description: "Ngăn nhà sản xuất mainboard tự thực thi phần mềm từ firmware khi khởi động.",
+        apply_cmd: "New-Item -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager' -Force | Out-Null; Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager' -Name DisableWpbtExecution -Value 1 -Type DWord",
+        revert_cmd: "Remove-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager' -Name DisableWpbtExecution -ErrorAction SilentlyContinue",
+        requires_admin: true,
     },
 ];
 
@@ -1821,6 +1887,7 @@ pub enum TweakPreset {
     Enterprise,
     Gaming,
     DevPerformance,
+    SchoolLab,
     RestoreDefault,
 }
 
@@ -1831,6 +1898,7 @@ impl TweakPreset {
             Self::Enterprise => "Doanh nghiệp",
             Self::Gaming => "Game",
             Self::DevPerformance => "Dev",
+            Self::SchoolLab => "Phòng máy",
             Self::RestoreDefault => "Mặc định",
         }
     }
@@ -1850,6 +1918,11 @@ impl TweakPreset {
                             | "TWEAK_DELIVERY_OPT"
                             | "TWEAK_DISABLE_WER"
                             | "TWEAK_STORAGE_SENSE"
+                            | "TWEAK_CONSUMER_FEATURES"
+                            | "TWEAK_ACTIVITY_HISTORY"
+                            | "TWEAK_EXPLORER_AUTO_DISCOVERY"
+                            | "TWEAK_TASKBAR_END_TASK"
+                            | "TWEAK_WPBT"
                     )
                 })
                 .map(|t| (t.title, t.apply_cmd))
@@ -1865,7 +1938,7 @@ impl TweakPreset {
                             | "TWEAK_WIN11_RECALL"
                             | "TWEAK_EDGE_COPILOT"
                             | "TWEAK_WIDGETS"
-                            | "TWEAK_WU_SECURITY_ONLY"
+                            | "TWEAK_WU_DISABLE"
                             | "TWEAK_STORAGE_SENSE"
                     )
                 })
@@ -1894,6 +1967,36 @@ impl TweakPreset {
             Self::DevPerformance => TWEAK_CATALOG
                 .iter()
                 .filter(|t| t.id != "TWEAK_WU_DISABLE")
+                .map(|t| (t.title, t.apply_cmd))
+                .collect(),
+            Self::SchoolLab => TWEAK_CATALOG
+                .iter()
+                .filter(|t| {
+                    matches!(
+                        t.id,
+                        "TWEAK_WU_DISABLE"
+                            | "TWEAK_DELIVERY_OPT"
+                            | "TWEAK_BING_SEARCH"
+                            | "TWEAK_WIDGETS"
+                            | "TWEAK_DISABLE_NOTIFICATIONS"
+                            | "TWEAK_DISABLE_BG_APPS"
+                            | "TWEAK_WIN11_COPILOT"
+                            | "TWEAK_WIN11_RECALL"
+                            | "TWEAK_EDGE_COPILOT"
+                            | "TWEAK_TELEMETRY"
+                            | "TWEAK_AD_ID"
+                            | "TWEAK_DISABLE_WER"
+                            | "TWEAK_HIBERNATION"
+                            | "TWEAK_VISUAL_FX_CUSTOM"
+                            | "TWEAK_STORAGE_SENSE"
+                            | "TWEAK_CONSUMER_FEATURES"
+                            | "TWEAK_ACTIVITY_HISTORY"
+                            | "TWEAK_EXPLORER_AUTO_DISCOVERY"
+                            | "TWEAK_CLASSIC_RIGHT_CLICK"
+                            | "TWEAK_LOCATION_TRACKING"
+                            | "TWEAK_WPBT"
+                    )
+                })
                 .map(|t| (t.title, t.apply_cmd))
                 .collect(),
             Self::RestoreDefault => TWEAK_CATALOG
@@ -1959,7 +2062,7 @@ function g($p,$n){ (Get-ItemProperty -Path $p -Name $n).$n }
   TWEAK_TELEMETRY       = ((g 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection' 'AllowTelemetry') -eq 0)
   TWEAK_AD_ID           = ((g 'HKCU:\Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo' 'Enabled') -eq 0)
   TWEAK_BING_SEARCH     = ((g 'HKCU:\Software\Policies\Microsoft\Windows\Explorer' 'DisableSearchBoxSuggestions') -eq 1)
-  TWEAK_WIDGETS         = ((g 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'TaskbarDa') -eq 0)
+  TWEAK_WIDGETS         = (((g 'HKLM:\SOFTWARE\Policies\Microsoft\Dsh' 'AllowNewsAndInterests') -eq 0) -or ((g 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'TaskbarDa') -eq 0))
   TWEAK_WU_SECURITY_ONLY= ((g 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate' 'DeferFeatureUpdates') -eq 1)
   TWEAK_WU_DISABLE      = ((g 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU' 'NoAutoUpdate') -eq 1)
   TWEAK_WIN11_COPILOT   = ((g 'HKCU:\Software\Policies\Microsoft\Windows\WindowsCopilot' 'TurnOffWindowsCopilot') -eq 1)
@@ -1974,6 +2077,13 @@ function g($p,$n){ (Get-ItemProperty -Path $p -Name $n).$n }
   TWEAK_DISABLE_WER     = ((g 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting' 'Disabled') -eq 1)
   TWEAK_DISABLE_BG_APPS = ((g 'HKCU:\Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications' 'GlobalUserDisabled') -eq 1)
   TWEAK_VISUAL_FX_CUSTOM = ((g 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects' 'VisualFXSetting') -eq 3)
+  TWEAK_CLASSIC_RIGHT_CLICK = (Test-Path 'HKCU:\Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32')
+  TWEAK_TASKBAR_END_TASK = ((g 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\TaskbarDeveloperSettings' 'TaskbarEndTask') -eq 1)
+  TWEAK_CONSUMER_FEATURES = ((g 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent' 'DisableWindowsConsumerFeatures') -eq 1)
+  TWEAK_ACTIVITY_HISTORY = ((g 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System' 'EnableActivityFeed') -eq 0)
+  TWEAK_EXPLORER_AUTO_DISCOVERY = ((g 'HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\Bags\AllFolders\Shell' 'FolderType') -eq 'NotSpecified')
+  TWEAK_LOCATION_TRACKING = ((g 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location' 'Value') -eq 'Deny')
+  TWEAK_WPBT = ((g 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' 'DisableWpbtExecution') -eq 1)
 } | ConvertTo-Json -Compress
 "#;
     let raw = std::process::Command::new("powershell.exe")
@@ -2148,6 +2258,447 @@ pub fn open_system_tool(_target: &str) -> Result<(), String> {
     Err("Chỉ hỗ trợ trên Windows.".into())
 }
 
+// ---------------------------------------------------------------------------
+// Network, DNS (IPv4/IPv6), Static IP, Printer RPC & Scan SMB helpers
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DnsPreset {
+    Google,
+    Cloudflare,
+    Dhcp,
+}
+
+impl DnsPreset {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Google => "Google DNS",
+            Self::Cloudflare => "Cloudflare DNS",
+            Self::Dhcp => "DHCP (Tự động)",
+        }
+    }
+
+    pub fn ipv4_pair(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Self::Google => Some(("8.8.8.8", "8.8.4.4")),
+            Self::Cloudflare => Some(("1.1.1.1", "1.0.0.1")),
+            Self::Dhcp => None,
+        }
+    }
+
+    pub fn ipv6_pair(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Self::Google => Some(("2001:4860:4860::8888", "2001:4860:4860::8844")),
+            Self::Cloudflare => Some(("2606:4700:4700::1111", "2606:4700:4700::1001")),
+            Self::Dhcp => None,
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn run_ps_hidden(script: &str) -> Result<String, String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let out = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-Command", script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr);
+        let brief = short_error_line(&err);
+        Err(brief)
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub fn list_network_adapters() -> Vec<String> {
+    let raw = run_ps_hidden(
+        "Get-NetAdapter | Where-Object { $_.Status -ne 'Not Present' } | Sort-Object @{Expression={if($_.Status -eq 'Up'){0}else{1}}}, Name | Select-Object -ExpandProperty Name",
+    )
+    .unwrap_or_default();
+    let list: Vec<String> = raw
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .collect();
+    if list.is_empty() {
+        vec!["Wi-Fi".to_string(), "Ethernet".to_string()]
+    } else {
+        list
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn list_network_adapters() -> Vec<String> {
+    vec!["Wi-Fi".to_string(), "Ethernet".to_string()]
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct AdapterIpInfo {
+    pub ip: String,
+    pub mask: String,
+    pub gateway: String,
+    pub dhcp: bool,
+    pub dns_summary: String,
+}
+
+pub fn prefix_to_mask(prefix: u8) -> String {
+    let p = prefix.min(32);
+    let bits: u32 = if p == 0 {
+        0
+    } else {
+        (!0u32) << (32 - p)
+    };
+    std::net::Ipv4Addr::from(bits).to_string()
+}
+
+#[cfg(target_os = "windows")]
+pub fn query_adapter_ip_info(adapter: &str) -> AdapterIpInfo {
+    let name = adapter.trim().replace('\'', "''");
+    if name.is_empty() {
+        return AdapterIpInfo::default();
+    }
+    let ps = format!(
+        "$ErrorActionPreference='SilentlyContinue'; \
+         $ip = Get-NetIPAddress -InterfaceAlias '{name}' -AddressFamily IPv4 | Where-Object {{ $_.IPAddress -notlike '169.254.*' }} | Select-Object -First 1; \
+         $rt = Get-NetRoute -InterfaceAlias '{name}' -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Select-Object -First 1; \
+         $v4 = (Get-DnsClientServerAddress -InterfaceAlias '{name}' -AddressFamily IPv4).ServerAddresses -join ', '; \
+         $v6 = (Get-DnsClientServerAddress -InterfaceAlias '{name}' -AddressFamily IPv6).ServerAddresses -join ', '; \
+         $isDhcp = ($ip.PrefixOrigin -eq 'Dhcp'); \
+         [PSCustomObject]@{{ \
+           ip = [string]$ip.IPAddress; \
+           prefix = if ($ip.PrefixLength) {{ [int]$ip.PrefixLength }} else {{ 24 }}; \
+           gateway = [string]$rt.NextHop; \
+           dhcp = [bool]$isDhcp; \
+           dns_v4 = [string]$v4; \
+           dns_v6 = [string]$v6 \
+         }} | ConvertTo-Json -Compress"
+    );
+    let raw = run_ps_hidden(&ps).unwrap_or_default();
+    let v: serde_json::Value = serde_json::from_str(raw.trim()).unwrap_or(serde_json::Value::Null);
+    let prefix = v.get("prefix").and_then(|x| x.as_u64()).unwrap_or(24) as u8;
+    let d4 = v.get("dns_v4").and_then(|x| x.as_str()).unwrap_or("").trim();
+    let d6 = v.get("dns_v6").and_then(|x| x.as_str()).unwrap_or("").trim();
+    let dns_summary = format!(
+        "IPv4: {} | IPv6: {}",
+        if d4.is_empty() { "DHCP / Trống" } else { d4 },
+        if d6.is_empty() { "DHCP / Trống" } else { d6 }
+    );
+    AdapterIpInfo {
+        ip: v.get("ip").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+        mask: prefix_to_mask(prefix),
+        gateway: v
+            .get("gateway")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string(),
+        dhcp: v.get("dhcp").and_then(|x| x.as_bool()).unwrap_or(true),
+        dns_summary,
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn query_adapter_ip_info(_adapter: &str) -> AdapterIpInfo {
+    AdapterIpInfo::default()
+}
+
+#[cfg(target_os = "windows")]
+pub fn query_adapter_dns(adapter: &str) -> String {
+    let info = query_adapter_ip_info(adapter);
+    info.dns_summary
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn query_adapter_dns(_adapter: &str) -> String {
+    String::new()
+}
+
+#[cfg(target_os = "windows")]
+pub fn apply_dns_preset(adapter: &str, preset: DnsPreset) -> Result<String, String> {
+    let name = adapter.trim().replace('\'', "''");
+    if name.is_empty() {
+        return Err("Hãy nhập tên card mạng (ví dụ: Wi-Fi hoặc Ethernet).".into());
+    }
+    let ps = match (preset.ipv4_pair(), preset.ipv6_pair()) {
+        (Some((v4_1, v4_2)), Some((v6_1, v6_2))) => format!(
+            "$ErrorActionPreference='Stop'; \
+             Set-DnsClientServerAddress -InterfaceAlias '{name}' -ServerAddresses @('{v4_1}','{v4_2}','{v6_1}','{v6_2}') -ErrorAction Stop; \
+             Clear-DnsClientCache -ErrorAction SilentlyContinue"
+        ),
+        _ => format!(
+            "$ErrorActionPreference='Stop'; \
+             Set-DnsClientServerAddress -InterfaceAlias '{name}' -ResetServerAddresses -ErrorAction Stop; \
+             Clear-DnsClientCache -ErrorAction SilentlyContinue"
+        ),
+    };
+    run_ps_hidden(&ps)?;
+    let now = query_adapter_dns(adapter);
+    Ok(format!(
+        "Đã đặt {} cho '{name}'. ({now})",
+        preset.label()
+    ))
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn apply_dns_preset(_adapter: &str, _preset: DnsPreset) -> Result<String, String> {
+    Err("Chỉ hỗ trợ trên Windows.".into())
+}
+
+#[cfg(target_os = "windows")]
+pub fn apply_static_ip(
+    adapter: &str,
+    ip: &str,
+    mask: &str,
+    gateway: &str,
+) -> Result<String, String> {
+    let name = adapter.trim().replace('\'', "''");
+    let ip = ip.trim();
+    let mask = if mask.trim().is_empty() {
+        "255.255.255.0"
+    } else {
+        mask.trim()
+    };
+    let gw = gateway.trim();
+    if name.is_empty() || ip.is_empty() {
+        return Err("Hãy nhập tên card mạng và địa chỉ IP tĩnh.".into());
+    }
+    let ip_ok = ip.parse::<std::net::Ipv4Addr>().is_ok();
+    let mask_ok = mask.parse::<std::net::Ipv4Addr>().is_ok();
+    let gw_ok = gw.is_empty() || gw.parse::<std::net::Ipv4Addr>().is_ok();
+    if !ip_ok || !mask_ok || !gw_ok {
+        return Err("Địa chỉ IP / Subnet Mask / Gateway không hợp lệ.".into());
+    }
+    let ps = if gw.is_empty() {
+        format!(
+            "$o = & netsh interface ipv4 set address name=\"{name}\" static {ip} {mask} 2>&1; \
+             if ($LASTEXITCODE -ne 0) {{ throw ($o | Out-String).Trim() }}"
+        )
+    } else {
+        format!(
+            "$o = & netsh interface ipv4 set address name=\"{name}\" static {ip} {mask} {gw} 2>&1; \
+             if ($LASTEXITCODE -ne 0) {{ throw ($o | Out-String).Trim() }}"
+        )
+    };
+    run_ps_hidden(&ps)?;
+    Ok(format!("Đã đặt IP tĩnh {ip} cho '{name}'."))
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn apply_static_ip(
+    _adapter: &str,
+    _ip: &str,
+    _mask: &str,
+    _gateway: &str,
+) -> Result<String, String> {
+    Err("Chỉ hỗ trợ trên Windows.".into())
+}
+
+#[cfg(target_os = "windows")]
+pub fn set_ip_dhcp(adapter: &str) -> Result<String, String> {
+    let name = adapter.trim().replace('\'', "''");
+    if name.is_empty() {
+        return Err("Hãy nhập tên card mạng.".into());
+    }
+    run_ps_hidden(&format!(
+        "$o = & netsh interface ipv4 set address name=\"{name}\" source=dhcp 2>&1; \
+         if ($LASTEXITCODE -ne 0) {{ throw ($o | Out-String).Trim() }}"
+    ))?;
+    Ok(format!("Đã chuyển '{name}' về IP tự động (DHCP)."))
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn set_ip_dhcp(_adapter: &str) -> Result<String, String> {
+    Err("Chỉ hỗ trợ trên Windows.".into())
+}
+
+/// Applies/reverts `RpcAuthnLevelExemption = 1` on the print host (Win10/Win11) and restarts Spooler.
+#[cfg(target_os = "windows")]
+pub fn apply_printer_rpc_fix(enable: bool) -> Result<String, String> {
+    let ps = if enable {
+        "New-Item -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Print' -Force | Out-Null; \
+         Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Print' -Name RpcAuthnLevelExemption -Value 1 -Type DWord; \
+         Restart-Service Spooler -Force -ErrorAction SilentlyContinue"
+    } else {
+        "Remove-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Print' -Name RpcAuthnLevelExemption -ErrorAction SilentlyContinue; \
+         Restart-Service Spooler -Force -ErrorAction SilentlyContinue"
+    };
+    run_ps_hidden(ps)?;
+    Ok(if enable {
+        "Đã bật RpcAuthnLevelExemption = 1 và khởi động lại Print Spooler.".into()
+    } else {
+        "Đã gỡ RpcAuthnLevelExemption và khởi động lại Print Spooler.".into()
+    })
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn apply_printer_rpc_fix(_enable: bool) -> Result<String, String> {
+    Err("Chỉ hỗ trợ trên Windows.".into())
+}
+
+/// Configures Win11 client RPC over Named Pipes + Point and Print policies, then `gpupdate /force`.
+#[cfg(target_os = "windows")]
+pub fn apply_printer_client_policy(enable: bool) -> Result<String, String> {
+    let ps = if enable {
+        "New-Item -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Printers\\RPC' -Force | Out-Null; \
+         Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Printers\\RPC' -Name RpcUseNamedPipeProtocol -Value 1 -Type DWord; \
+         Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Printers\\RPC' -Name RpcProtocols -Value 7 -Type DWord; \
+         New-Item -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Printers\\PointAndPrint' -Force | Out-Null; \
+         Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Printers\\PointAndPrint' -Name Restricted -Value 0 -Type DWord; \
+         Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Printers\\PointAndPrint' -Name NoWarningNoElevationOnInstall -Value 1 -Type DWord; \
+         gpupdate /force | Out-Null"
+    } else {
+        "Remove-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Printers\\RPC' -Name RpcUseNamedPipeProtocol,RpcProtocols -ErrorAction SilentlyContinue; \
+         Remove-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Printers\\PointAndPrint' -Name Restricted,NoWarningNoElevationOnInstall -ErrorAction SilentlyContinue; \
+         gpupdate /force | Out-Null"
+    };
+    run_ps_hidden(ps)?;
+    Ok(if enable {
+        "Đã bật RPC over Named Pipes + Point & Print policy và chạy gpupdate /force.".into()
+    } else {
+        "Đã hoàn tác policy RPC/Point & Print và chạy gpupdate /force.".into()
+    })
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn apply_printer_client_policy(_enable: bool) -> Result<String, String> {
+    Err("Chỉ hỗ trợ trên Windows.".into())
+}
+
+/// Adds a Windows Credential via `cmdkey` without persisting the password to disk or logs.
+#[cfg(target_os = "windows")]
+pub fn add_windows_credential(target: &str, user: &str, pass: &str) -> Result<String, String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let t = target.trim();
+    let u = user.trim();
+    if t.is_empty() || u.is_empty() {
+        return Err("Hãy nhập IP/Hostname và User name.".into());
+    }
+    let out = std::process::Command::new("cmdkey.exe")
+        .arg(format!("/add:{t}"))
+        .arg(format!("/user:{u}"))
+        .arg(format!("/pass:{pass}"))
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(format!("Đã lưu Credential cho '{t}' (user: {u})."))
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr);
+        let brief = short_error_line(&err);
+        Err(format!("cmdkey lỗi: {brief}"))
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn add_windows_credential(_target: &str, _user: &str, _pass: &str) -> Result<String, String> {
+    Err("Chỉ hỗ trợ trên Windows.".into())
+}
+
+/// Creates/updates a local SMB scan account with password never expiring (does NOT log password).
+#[cfg(target_os = "windows")]
+pub fn create_scan_user(username: &str, password: &str) -> Result<String, String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let u = username.trim();
+    if u.is_empty() || password.is_empty() {
+        return Err("Hãy nhập tên user và mật khẩu cho tài khoản scan.".into());
+    }
+    if !u.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+        return Err("Tên tài khoản chỉ nên gồm chữ, số, '-' hoặc '_'.".into());
+    }
+    let out = std::process::Command::new("net.exe")
+        .args(["user", u, password, "/add"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        // If user already exists, update password cleanly.
+        let out2 = std::process::Command::new("net.exe")
+            .args(["user", u, password])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !out2.status.success() {
+            let err = String::from_utf8_lossy(&out2.stderr);
+            return Err(format!("Không tạo/cập nhật được user '{u}': {}", short_error_line(&err)));
+        }
+    }
+    let safe_u = u.replace('\'', "''");
+    if run_ps_hidden(&format!(
+        "Set-LocalUser -Name '{safe_u}' -PasswordNeverExpires $true -ErrorAction Stop"
+    ))
+    .is_err()
+    {
+        // Fallback for older/stripped Windows 10 builds without LocalAccounts module.
+        let _ = run_ps_hidden(&format!(
+            "wmic useraccount where \"name='{safe_u}'\" set passwordexpires=false"
+        ));
+    }
+    Ok(format!("Đã tạo/cập nhật tài khoản '{u}' (PasswordNeverExpires = true)."))
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn create_scan_user(_username: &str, _password: &str) -> Result<String, String> {
+    Err("Chỉ hỗ trợ trên Windows.".into())
+}
+
+/// Toggles SMB client `RequireSecuritySignature` (needed for some older Ricoh/Canon/Brother scanners).
+#[cfg(target_os = "windows")]
+pub fn set_smb_require_signature(required: bool) -> Result<String, String> {
+    let val = if required { "$true" } else { "$false" };
+    run_ps_hidden(&format!(
+        "Set-SmbClientConfiguration -RequireSecuritySignature {val} -Force -Confirm:$false -ErrorAction Stop"
+    ))?;
+    Ok(format!(
+        "Đã đặt SMB RequireSecuritySignature = {required}."
+    ))
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn set_smb_require_signature(_required: bool) -> Result<String, String> {
+    Err("Chỉ hỗ trợ trên Windows.".into())
+}
+
+#[cfg(target_os = "windows")]
+pub fn open_printer_tool(target: &str) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let res = match target {
+        "printui" => std::process::Command::new("rundll32.exe")
+            .args(["printui.dll,PrintUIEntry", "/s", "/t2"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn(),
+        "printers" => std::process::Command::new("control.exe")
+            .arg("printers")
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn(),
+        "credentials" => std::process::Command::new("control.exe")
+            .args(["/name", "Microsoft.CredentialManager"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn(),
+        "gpedit" => std::process::Command::new("mmc.exe")
+            .arg("gpedit.msc")
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn(),
+        "services" => std::process::Command::new("mmc.exe")
+            .arg("services.msc")
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn(),
+        _ => return Err("Công cụ không được hỗ trợ.".into()),
+    };
+    res.map(|_| ()).map_err(|e| e.to_string())
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn open_printer_tool(_target: &str) -> Result<(), String> {
+    Err("Chỉ hỗ trợ trên Windows.".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2238,6 +2789,15 @@ mod tests {
         ];
         // (1.0 + 0.5) / 2.0 = 75
         assert_eq!(compute_security_score(&items), 75);
+    }
+
+    #[test]
+    fn prefix_to_mask_converts_common_cidr_lengths() {
+        assert_eq!(prefix_to_mask(24), "255.255.255.0");
+        assert_eq!(prefix_to_mask(16), "255.255.0.0");
+        assert_eq!(prefix_to_mask(8), "255.0.0.0");
+        assert_eq!(prefix_to_mask(25), "255.255.255.128");
+        assert_eq!(prefix_to_mask(0), "0.0.0.0");
     }
 
     #[test]

@@ -1,4 +1,4 @@
-# TM-WinCare - Windows Optimization and Maintenance Toolkit v1.4.0
+﻿# TM-WinCare - Windows Optimization and Maintenance Toolkit v1.4.0
 # ==================== GOOGLE SHEETS / FORM CONFIGURATION ====================
 # Edit the URLs below when pointing this toolkit to a different Apps Script / Form / Sheet.
 $global:TM_WEB_APP_URL      = "https://script.google.com/macros/s/AKfycbwPk655NIBrsNO7oBc44Ow0KY24X1bvmxLSAKm5agKy1uG_-dzIOdN5ucEtoqzWbou95A/exec"
@@ -184,6 +184,72 @@ $global:TM_EMBEDDED_QUICK_COMMANDS = @'
     "type": "process",
     "requiresAdmin": false,
     "changesSystem": false,
+    "requiresRestart": false
+  },
+  {
+    "id": "PRINT_RPC_FIX",
+    "group": "Printer",
+    "name": "Fix Printer RPC Auth (Host Win10/11)",
+    "description": "Sets RpcAuthnLevelExemption=1 and restarts Print Spooler",
+    "command": "New-Item -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Print' -Force | Out-Null; Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Print' -Name RpcAuthnLevelExemption -Value 1 -Type DWord; Restart-Service Spooler -Force",
+    "type": "powershell",
+    "requiresAdmin": true,
+    "changesSystem": true,
+    "requiresRestart": false
+  },
+  {
+    "id": "PRINT_WIN11_POLICY",
+    "group": "Printer",
+    "name": "Fix Printer RPC Named Pipes + Point & Print (Win11 Client)",
+    "description": "Enables RPC over named pipes, Point & Print policy, and runs gpupdate /force",
+    "command": "New-Item -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Printers\\RPC' -Force | Out-Null; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Printers\\RPC' -Name RpcUseNamedPipeProtocol -Value 1 -Type DWord; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Printers\\RPC' -Name RpcProtocols -Value 7 -Type DWord; New-Item -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Printers\\PointAndPrint' -Force | Out-Null; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Printers\\PointAndPrint' -Name Restricted -Value 0 -Type DWord; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Printers\\PointAndPrint' -Name NoWarningNoElevationOnInstall -Value 1 -Type DWord; gpupdate /force",
+    "type": "powershell",
+    "requiresAdmin": true,
+    "changesSystem": true,
+    "requiresRestart": false
+  },
+  {
+    "id": "SMB_SIGNING_OFF",
+    "group": "Network",
+    "name": "Disable SMB Client Signing (Scan SMB)",
+    "description": "Sets RequireSecuritySignature = $false for legacy Ricoh/Canon/Brother SMB scanners",
+    "command": "Set-SmbClientConfiguration -RequireSecuritySignature $false -Force -Confirm:$false",
+    "type": "powershell",
+    "requiresAdmin": true,
+    "changesSystem": true,
+    "requiresRestart": false
+  },
+  {
+    "id": "SMB_SIGNING_ON",
+    "group": "Network",
+    "name": "Enable SMB Client Signing (Default Safe)",
+    "description": "Restores RequireSecuritySignature = $true",
+    "command": "Set-SmbClientConfiguration -RequireSecuritySignature $true -Force -Confirm:$false",
+    "type": "powershell",
+    "requiresAdmin": true,
+    "changesSystem": true,
+    "requiresRestart": false
+  },
+  {
+    "id": "NET_DNS_GOOGLE_V4V6",
+    "group": "Network",
+    "name": "Set Google DNS (IPv4 + IPv6) on Active Adapter",
+    "description": "8.8.8.8 / 8.8.4.4 and 2001:4860:4860::8888 / ::8844",
+    "command": "$a=(Get-NetAdapter | Where-Object Status -eq 'Up' | Select-Object -First 1).Name; netsh interface ipv4 set dnsservers name=\"$a\" static 8.8.8.8 primary; netsh interface ipv4 add dnsservers name=\"$a\" 8.8.4.4 index=2; netsh interface ipv6 set dnsservers name=\"$a\" static 2001:4860:4860::8888 primary; netsh interface ipv6 add dnsservers name=\"$a\" 2001:4860:4860::8844 index=2; ipconfig /flushdns",
+    "type": "powershell",
+    "requiresAdmin": true,
+    "changesSystem": true,
+    "requiresRestart": false
+  },
+  {
+    "id": "NET_DNS_CF_V4V6",
+    "group": "Network",
+    "name": "Set Cloudflare DNS (IPv4 + IPv6) on Active Adapter",
+    "description": "1.1.1.1 / 1.0.0.1 and 2606:4700:4700::1111 / ::1001",
+    "command": "$a=(Get-NetAdapter | Where-Object Status -eq 'Up' | Select-Object -First 1).Name; netsh interface ipv4 set dnsservers name=\"$a\" static 1.1.1.1 primary; netsh interface ipv4 add dnsservers name=\"$a\" 1.0.0.1 index=2; netsh interface ipv6 set dnsservers name=\"$a\" static 2606:4700:4700::1111 primary; netsh interface ipv6 add dnsservers name=\"$a\" 2606:4700:4700::1001 index=2; ipconfig /flushdns",
+    "type": "powershell",
+    "requiresAdmin": true,
+    "changesSystem": true,
     "requiresRestart": false
   },
   {

@@ -132,6 +132,7 @@ const NAV_GROUPS: [NavGroup; 4] = [
         title_key: "nav.group.workspace",
         icon: Icon::Rocket,
         items: &[
+            NavTarget::Screen(Screen::Downloads),
             NavTarget::Screen(Screen::YtDlp),
             NavTarget::Screen(Screen::Updates),
             NavTarget::Screen(Screen::Resources),
@@ -152,6 +153,7 @@ enum Screen {
     WindowsCare,
     LicenseCenter,
     TelegramDrive,
+    Downloads,
     YtDlp,
     Updates,
     Resources,
@@ -161,13 +163,14 @@ enum Screen {
 }
 
 impl Screen {
-    const ALL: [Screen; 11] = [
+    const ALL: [Screen; 12] = [
         Screen::Overview,
         Screen::AppManager,
         Screen::DataManager,
         Screen::WindowsCare,
         Screen::LicenseCenter,
         Screen::TelegramDrive,
+        Screen::Downloads,
         Screen::YtDlp,
         Screen::Updates,
         Screen::Resources,
@@ -184,6 +187,7 @@ impl Screen {
             Screen::WindowsCare => ModuleId::WindowsCare,
             Screen::LicenseCenter => ModuleId::LicenseCenter,
             Screen::TelegramDrive => ModuleId::TelegramDrive,
+            Screen::Downloads => ModuleId::Downloads,
             Screen::YtDlp => ModuleId::YtDlp,
             Screen::Updates => ModuleId::Updates,
             Screen::Resources => ModuleId::Resources,
@@ -316,6 +320,8 @@ enum SlideoverKind {
     DataManagerConfig,
     WindowsCareConfig,
     WindowsCareHistory,
+    WindowsCareNetGuide,
+    DownloadsConfig,
     LicenseCenterConfig,
 }
 
@@ -410,6 +416,20 @@ pub struct AppView {
     wc_pending_startup_toggle: Option<(String, String, bool)>,
     wc_suspicious: Option<Vec<crate::modules::windows_care::SuspiciousItem>>,
     wc_suspicious_busy: bool,
+    wc_net_adapters: Vec<String>,
+    wc_net_adapters_busy: bool,
+    wc_net_adapters_loaded: bool,
+    wc_net_current_dns: Option<String>,
+    wc_net_current_ip: Option<String>,
+    wc_net_adapter_input: Entity<TextInput>,
+    wc_net_ip_input: Entity<TextInput>,
+    wc_net_mask_input: Entity<TextInput>,
+    wc_net_gw_input: Entity<TextInput>,
+    wc_cred_host_input: Entity<TextInput>,
+    wc_cred_user_input: Entity<TextInput>,
+    wc_cred_pass_input: Entity<TextInput>,
+    wc_scan_user_input: Entity<TextInput>,
+    wc_scan_pass_input: Entity<TextInput>,
     quick_launch_as_admin: bool,
     license_center: crate::modules::license_center::LicenseSnapshot,
     license_refresh_busy: bool,
@@ -434,6 +454,22 @@ pub struct AppView {
     td_open_menu: Option<i32>,
     td_menu_pos: Option<Point<Pixels>>,
     td_busy: bool,
+    dl_config: crate::modules::download_manager::DownloadManagerConfig,
+    dl_items: Vec<crate::modules::download_manager::DownloadItem>,
+    dl_filter: crate::modules::download_manager::DmFilter,
+    dl_url_input: Entity<TextInput>,
+    dl_aria2_path_input: Entity<TextInput>,
+    dl_dir_input: Entity<TextInput>,
+    dl_conn_input: Entity<TextInput>,
+    dl_aria2_exe: Option<std::path::PathBuf>,
+    dl_aria2_version: Option<String>,
+    dl_install_busy: bool,
+    dl_open_menu: Option<String>,
+    dl_menu_pos: Option<Point<Pixels>>,
+    dl_torrent_preview: Option<crate::modules::download_manager::TorrentPreview>,
+    dl_preview_dir_input: Entity<TextInput>,
+    dl_tx: std::sync::mpsc::Sender<crate::modules::download_manager::DmEvent>,
+    dl_rx: std::sync::mpsc::Receiver<crate::modules::download_manager::DmEvent>,
     paths: Option<AppPaths>,
     settings: Settings,
     detected_shells: Vec<crate::services::shell::ShellProfile>,
@@ -832,6 +868,70 @@ impl AppView {
             paths.as_ref().map(|p| p.data.as_path()),
         );
         let app_mgr_port_input = cx.new(|cx| TextInput::new("3000", theme, cx));
+        let wc_net_adapters = Vec::new();
+        let wc_net_adapter_input = cx.new(|cx| {
+            let mut i = TextInput::new("Wi-Fi / Ethernet", theme, cx);
+            i.set_content("Wi-Fi", window, cx);
+            i
+        });
+        let wc_net_ip_input = cx.new(|cx| TextInput::new("192.168.1.180", theme, cx));
+        let wc_net_mask_input = cx.new(|cx| {
+            let mut i = TextInput::new("255.255.255.0", theme, cx);
+            i.set_content("255.255.255.0", window, cx);
+            i
+        });
+        let wc_net_gw_input = cx.new(|cx| TextInput::new("192.168.1.1", theme, cx));
+        let wc_cred_host_input = cx.new(|cx| TextInput::new("DESKTOP-XXXX hoặc IP", theme, cx));
+        let wc_cred_user_input = cx.new(|cx| TextInput::new("Administrator", theme, cx));
+        let wc_cred_pass_input = cx.new(|cx| TextInput::new("Mật khẩu (không lưu ra đĩa)", theme, cx));
+        let wc_scan_user_input = cx.new(|cx| {
+            let mut i = TextInput::new("scan", theme, cx);
+            i.set_content("scan", window, cx);
+            i
+        });
+        let wc_scan_pass_input = cx.new(|cx| TextInput::new("Mật khẩu tạm (không lưu ra đĩa)", theme, cx));
+        let dl_config = crate::modules::download_manager::DownloadManagerConfig::load(
+            paths.as_ref().map(|p| p.data.as_path()),
+        );
+        let dl_items = crate::modules::download_manager::load_items(
+            paths.as_ref().map(|p| p.data.as_path()),
+        );
+        let dl_url_input = cx.new(|cx| {
+            TextInput::new(
+                "https://..., ftp://..., magnet:?xt=..., hoặc đường dẫn .torrent",
+                theme,
+                cx,
+            )
+        });
+        let dl_aria2_path_input = cx.new(|cx| {
+            let mut i = TextInput::new("Tự động tìm aria2c.exe (hoặc nhập đường dẫn)", theme, cx);
+            if !dl_config.aria2c_path.is_empty() {
+                i.set_content(&dl_config.aria2c_path, window, cx);
+            }
+            i
+        });
+        let dl_dir_input = cx.new(|cx| {
+            let mut i = TextInput::new("Thư mục lưu file tải về", theme, cx);
+            if !dl_config.download_dir.is_empty() {
+                i.set_content(&dl_config.download_dir, window, cx);
+            }
+            i
+        });
+        let dl_conn_input = cx.new(|cx| {
+            let mut i = TextInput::new("16", theme, cx);
+            i.set_content(&dl_config.connections_per_server.to_string(), window, cx);
+            i
+        });
+        let dl_preview_dir_input = cx.new(|cx| {
+            let mut i = TextInput::new("Chọn thư mục lưu torrent", theme, cx);
+            if !dl_config.download_dir.is_empty() {
+                i.set_content(&dl_config.download_dir, window, cx);
+            }
+            i
+        });
+        let (dl_tx, dl_rx) = std::sync::mpsc::channel();
+        let dl_aria2_exe = None;
+        let dl_aria2_version = None;
 
         let update_install_rx = Some(update_service.subscribe_install());
 
@@ -925,6 +1025,20 @@ impl AppView {
             wc_pending_startup_toggle: None,
             wc_suspicious: None,
             wc_suspicious_busy: false,
+            wc_net_adapters,
+            wc_net_adapters_busy: false,
+            wc_net_adapters_loaded: false,
+            wc_net_current_dns: None,
+            wc_net_current_ip: None,
+            wc_net_adapter_input,
+            wc_net_ip_input,
+            wc_net_mask_input,
+            wc_net_gw_input,
+            wc_cred_host_input,
+            wc_cred_user_input,
+            wc_cred_pass_input,
+            wc_scan_user_input,
+            wc_scan_pass_input,
             quick_launch_as_admin: settings.quick_launch_as_admin,
             license_center: crate::modules::license_center::LicenseSnapshot::default(),
             license_refresh_busy: false,
@@ -949,6 +1063,22 @@ impl AppView {
             td_open_menu: None,
             td_menu_pos: None,
             td_busy: false,
+            dl_config,
+            dl_items,
+            dl_filter: crate::modules::download_manager::DmFilter::All,
+            dl_url_input,
+            dl_aria2_path_input,
+            dl_dir_input,
+            dl_conn_input,
+            dl_aria2_exe,
+            dl_aria2_version,
+            dl_install_busy: false,
+            dl_open_menu: None,
+            dl_menu_pos: None,
+            dl_torrent_preview: None,
+            dl_preview_dir_input,
+            dl_tx,
+            dl_rx,
             paths,
             settings: settings.clone(),
             detected_shells: Vec::new(),
@@ -1263,6 +1393,68 @@ impl AppView {
         let _ = self.tasks.drain_events();
         self.downloads.tick();
         self.updates.tick();
+        {
+            let mut dl_events = Vec::new();
+            while let Ok(ev) = self.dl_rx.try_recv() {
+                dl_events.push(ev);
+            }
+            let mut dl_changed = false;
+            for ev in dl_events {
+                dl_changed = true;
+                match ev {
+                    crate::modules::download_manager::DmEvent::Started { id, pid } => {
+                        if let Some(it) = self.dl_items.iter_mut().find(|x| x.id == id) {
+                            it.status = crate::modules::download_manager::DmItemStatus::Running;
+                            it.pid = pid;
+                        }
+                    }
+                    crate::modules::download_manager::DmEvent::Progress {
+                        id,
+                        pct,
+                        speed,
+                        size,
+                        eta,
+                    } => {
+                        if let Some(it) = self.dl_items.iter_mut().find(|x| x.id == id) {
+                            it.progress_pct = pct;
+                            if !speed.is_empty() {
+                                it.speed_text = speed;
+                            }
+                            if !size.is_empty() {
+                                it.size_text = size;
+                            }
+                            if !eta.is_empty() {
+                                it.eta_text = eta;
+                            }
+                        }
+                    }
+                    crate::modules::download_manager::DmEvent::Finished { id, ok, error } => {
+                        if let Some(it) = self.dl_items.iter_mut().find(|x| x.id == id) {
+                            it.pid = None;
+                            it.speed_text.clear();
+                            it.eta_text.clear();
+                            if ok {
+                                it.progress_pct = 100.0;
+                                it.status =
+                                    crate::modules::download_manager::DmItemStatus::Completed;
+                                it.error = None;
+                            } else if it.status
+                                != crate::modules::download_manager::DmItemStatus::Canceled
+                            {
+                                it.status = crate::modules::download_manager::DmItemStatus::Error;
+                                it.error = error;
+                            }
+                        }
+                    }
+                }
+            }
+            if dl_changed {
+                crate::modules::download_manager::save_items(
+                    self.paths.as_ref().map(|p| p.data.as_path()),
+                    &self.dl_items,
+                );
+            }
+        }
         if let Some(worker) = &self.td_worker {
             let mut events = Vec::new();
             while let Ok(ev) = worker.rx.try_recv() {
@@ -1612,6 +1804,11 @@ impl AppView {
         } else if self.td_open_menu.is_some() {
             self.td_open_menu = None;
             self.td_menu_pos = None;
+        } else if self.dl_open_menu.is_some() {
+            self.dl_open_menu = None;
+            self.dl_menu_pos = None;
+        } else if self.dl_torrent_preview.is_some() {
+            self.dl_torrent_preview = None;
         } else if self.dm_restore_target.is_some() {
             self.dm_restore_target = None;
         } else if self.dm_add_modal_open {
@@ -3652,6 +3849,7 @@ impl AppView {
             "route:windows-care" => self.go_to(Screen::WindowsCare, cx),
             "route:license-center" => self.go_to(Screen::LicenseCenter, cx),
             "route:telegram-drive" => self.go_to(Screen::TelegramDrive, cx),
+            "route:downloads" => self.go_to(Screen::Downloads, cx),
             "route:yt-dlp" => self.go_to(Screen::YtDlp, cx),
             "route:updates" => self.go_to(Screen::Updates, cx),
             "route:resources" => self.go_to(Screen::Resources, cx),
@@ -3731,6 +3929,7 @@ impl AppView {
                                 Screen::WindowsCare => "route:windows-care",
                                 Screen::LicenseCenter => "route:license-center",
                                 Screen::TelegramDrive => "route:telegram-drive",
+                                Screen::Downloads => "route:downloads",
                                 Screen::YtDlp => "route:yt-dlp",
                                 Screen::Updates => "route:updates",
                                 Screen::Resources => "route:resources",
@@ -4055,6 +4254,7 @@ impl Render for AppView {
             || self.wc_open_menu.is_some()
             || self.lic_open_menu.is_some()
             || self.td_open_menu.is_some()
+            || self.dl_open_menu.is_some()
         {
             root = root.child(crate::components::dropdown_menu::click_away_backdrop(
                 cx.listener(|this, _: &MouseDownEvent, _window, cx| {
@@ -4068,6 +4268,8 @@ impl Render for AppView {
                     this.lic_menu_pos = None;
                     this.td_open_menu = None;
                     this.td_menu_pos = None;
+                    this.dl_open_menu = None;
+                    this.dl_menu_pos = None;
                     cx.notify();
                 }),
             ));
@@ -4083,6 +4285,10 @@ impl Render for AppView {
 
         if self.dm_add_modal_open {
             root = root.child(self.dm_add_connection_modal(&theme, cx));
+        }
+
+        if self.dl_torrent_preview.is_some() {
+            root = root.child(self.dl_torrent_preview_modal(&theme, cx));
         }
 
         if let Some(dialog) = self.dialog.clone() {
@@ -4163,6 +4369,14 @@ impl Render for AppView {
                 SlideoverKind::WindowsCareHistory => (
                     "Lịch sử & chi tiết lỗi",
                     crate::i18n::t(lang, "nav.windows_care"),
+                ),
+                SlideoverKind::WindowsCareNetGuide => (
+                    "Hướng dẫn & mã lệnh Mạng / Máy in / Scan SMB",
+                    crate::i18n::t(lang, "nav.windows_care"),
+                ),
+                SlideoverKind::DownloadsConfig => (
+                    "Trình tải xuống (aria2c / Torrent)",
+                    crate::i18n::t(lang, "module.settings_subtitle"),
                 ),
                 SlideoverKind::LicenseCenterConfig => (
                     crate::i18n::t(lang, "nav.license_center"),
@@ -4355,6 +4569,8 @@ impl AppView {
             Some("Đang quét trạng thái registry...".into())
         } else if self.wc_pagefile_busy {
             Some("Đang quét RAM ảo...".into())
+        } else if self.wc_net_adapters_busy {
+            Some("Đang quét card mạng & DNS...".into())
         } else if self.win_care_clean_busy {
             Some("Đang dọn rác Windows...".into())
         } else if self.win_care_refresh_busy {
@@ -4379,6 +4595,19 @@ impl AppView {
             Some("Đang kiểm tra bản quyền...".into())
         } else if self.td_busy {
             Some("Đang xử lý Telegram Drive...".into())
+        } else if self.dl_install_busy {
+            Some("Đang cài đặt aria2c qua winget...".into())
+        } else if self
+            .dl_items
+            .iter()
+            .any(|x| x.status == crate::modules::download_manager::DmItemStatus::Running)
+        {
+            let cnt = self
+                .dl_items
+                .iter()
+                .filter(|x| x.status == crate::modules::download_manager::DmItemStatus::Running)
+                .count();
+            Some(format!("Đang tải {cnt} tệp...").into())
         } else {
             None
         };
@@ -4399,6 +4628,7 @@ impl AppView {
             Screen::WindowsCare => self.windows_care_screen(theme, cx).into_any_element(),
             Screen::LicenseCenter => self.license_center_screen(theme, cx).into_any_element(),
             Screen::TelegramDrive => self.telegram_drive_screen(theme, cx).into_any_element(),
+            Screen::Downloads => self.downloads_screen(theme, cx).into_any_element(),
             Screen::YtDlp => self.ytdlp_screen(theme, cx).into_any_element(),
             Screen::Updates => self.updates_screen(theme, cx).into_any_element(),
             Screen::Resources => self.resources_screen(theme, cx).into_any_element(),
@@ -9615,11 +9845,17 @@ impl AppView {
                         gpui::transparent_black()
                     })
                     .hover(|h| h.text_color(theme.text))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.wc_tab = tab;
                         this.wc_open_menu = None;
                         this.wc_menu_pos = None;
-                        cx.notify();
+                        if tab == crate::modules::windows_care::WindowsCareTab::NetworkPrinter
+                            && !this.wc_net_adapters_loaded
+                        {
+                            this.refresh_wc_net_adapters(window, cx);
+                        } else {
+                            cx.notify();
+                        }
                     }))
                     .child(tab.label()),
             );
@@ -9638,6 +9874,9 @@ impl AppView {
             }
             crate::modules::windows_care::WindowsCareTab::Tweaks => {
                 self.wc_tweaks_tab(&theme, cx)
+            }
+            crate::modules::windows_care::WindowsCareTab::NetworkPrinter => {
+                self.wc_network_printer_tab(&theme, cx)
             }
             crate::modules::windows_care::WindowsCareTab::Safety => {
                 self.wc_safety_tab(quick_launch.into_any_element(), &theme, cx)
@@ -10858,6 +11097,7 @@ impl AppView {
                             preset,
                             crate::modules::windows_care::TweakPreset::DevPerformance
                                 | crate::modules::windows_care::TweakPreset::Gaming
+                                | crate::modules::windows_care::TweakPreset::SchoolLab
                         ),
                         cx,
                     );
@@ -10969,6 +11209,11 @@ impl AppView {
                         .child(make_preset_btn(
                             "wc-tw-pre-dev",
                             crate::modules::windows_care::TweakPreset::DevPerformance,
+                            false,
+                        ))
+                        .child(make_preset_btn(
+                            "wc-tw-pre-lab",
+                            crate::modules::windows_care::TweakPreset::SchoolLab,
                             false,
                         ))
                         .child(make_preset_btn(
@@ -11457,6 +11702,612 @@ impl AppView {
             .into_any_element()
     }
 
+    fn push_wc_log(&mut self, title: String, ok: bool, detail: String, cx: &mut Context<Self>) {
+        let ts = crate::modules::license_center::utc_now_iso8601();
+        let entry = crate::modules::windows_care::WcActionLog {
+            timestamp: ts,
+            title,
+            ok,
+            detail: detail.clone(),
+        };
+        crate::modules::windows_care::append_wc_history_log(
+            self.paths.as_ref().map(|p| p.data.as_path()),
+            &entry,
+        );
+        self.wc_history.insert(0, entry);
+        self.wc_history.truncate(60);
+        self.push_toast(
+            if ok {
+                ToastKind::Success
+            } else {
+                ToastKind::Danger
+            },
+            detail,
+        );
+        cx.notify();
+    }
+
+    fn refresh_wc_net_adapters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.wc_net_adapters_busy {
+            return;
+        }
+        self.wc_net_adapters_busy = true;
+        let current_ad = self.wc_net_adapter_input.read(cx).content().to_string();
+        let wh = window.window_handle();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let (adapters, target, info) = cx
+                .background_executor()
+                .spawn(async move {
+                    let list = crate::modules::windows_care::list_network_adapters();
+                    let cur = current_ad.trim().to_string();
+                    let target = if !cur.is_empty()
+                        && list.iter().any(|a| a.eq_ignore_ascii_case(&cur))
+                    {
+                        cur
+                    } else {
+                        list.first().cloned().unwrap_or(cur)
+                    };
+                    let info = crate::modules::windows_care::query_adapter_ip_info(&target);
+                    (list, target, info)
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.wc_net_adapters = adapters;
+                view.wc_net_adapters_loaded = true;
+                view.wc_net_adapters_busy = false;
+                if !target.is_empty() {
+                    let _ = wh.update(cx, |_, window, cx| {
+                        view.wc_net_adapter_input.update(cx, |inp, cx| {
+                            inp.set_content(&target, window, cx);
+                        });
+                    });
+                }
+                if !info.dns_summary.is_empty() {
+                    view.wc_net_current_dns = Some(info.dns_summary.clone());
+                }
+                if !info.ip.is_empty() {
+                    let mode = if info.dhcp { "DHCP" } else { "Static" };
+                    let gw = if info.gateway.is_empty() {
+                        "Không có"
+                    } else {
+                        info.gateway.as_str()
+                    };
+                    view.wc_net_current_ip = Some(format!(
+                        "{} / {} · GW: {gw} ({mode})",
+                        info.ip, info.mask
+                    ));
+                    let _ = wh.update(cx, |_, window, cx| {
+                        view.wc_net_ip_input.update(cx, |inp, cx| {
+                            inp.set_content(&info.ip, window, cx);
+                        });
+                        view.wc_net_mask_input.update(cx, |inp, cx| {
+                            inp.set_content(&info.mask, window, cx);
+                        });
+                        if !info.gateway.is_empty() {
+                            view.wc_net_gw_input.update(cx, |inp, cx| {
+                                inp.set_content(&info.gateway, window, cx);
+                            });
+                        }
+                    });
+                } else {
+                    view.wc_net_current_ip = None;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn wc_network_printer_tab(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let theme = *theme;
+        if !self.wc_net_adapters_loaded && !self.wc_net_adapters_busy {
+            self.wc_net_adapters_loaded = true;
+            self.wc_net_adapters_busy = true;
+            let current_ad = self.wc_net_adapter_input.read(cx).content().to_string();
+            cx.spawn(async move |this, cx| {
+                let (adapters, info) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let list = crate::modules::windows_care::list_network_adapters();
+                        let target = if !current_ad.trim().is_empty() {
+                            current_ad
+                        } else {
+                            list.first().cloned().unwrap_or_default()
+                        };
+                        let info = crate::modules::windows_care::query_adapter_ip_info(&target);
+                        (list, info)
+                    })
+                    .await;
+                let _ = this.update(cx, |view, cx| {
+                    view.wc_net_adapters = adapters;
+                    view.wc_net_adapters_busy = false;
+                    if !info.dns_summary.is_empty() {
+                        view.wc_net_current_dns = Some(info.dns_summary.clone());
+                    }
+                    if !info.ip.is_empty() {
+                        let mode = if info.dhcp { "DHCP" } else { "Static" };
+                        let gw = if info.gateway.is_empty() {
+                            "Không có"
+                        } else {
+                            info.gateway.as_str()
+                        };
+                        view.wc_net_current_ip = Some(format!(
+                            "{} / {} · GW: {gw} ({mode})",
+                            info.ip, info.mask
+                        ));
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        let mut adapter_chips = div().flex().flex_wrap().items_center().gap(px(6.));
+        for ad in self.wc_net_adapters.clone() {
+            let ad_click = ad.clone();
+            adapter_chips = adapter_chips.child(
+                div()
+                    .id(format!("wc-net-ad-{ad}"))
+                    .cursor_pointer()
+                    .px(px(8.))
+                    .py(px(3.))
+                    .rounded(theme.r(6.))
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.bg_alt)
+                    .text_size(px(11.))
+                    .text_color(theme.text)
+                    .hover(|s| s.border_color(theme.accent))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.wc_net_adapter_input.update(cx, |inp, cx| {
+                            inp.set_content(&ad_click, window, cx);
+                        });
+                        this.refresh_wc_net_adapters(window, cx);
+                    }))
+                    .child(ad),
+            );
+        }
+
+        let make_dns_btn = |id: &'static str, preset: crate::modules::windows_care::DnsPreset| {
+            widgets::secondary_button(id, preset.label(), &theme).on_click(cx.listener(
+                move |this, _: &ClickEvent, _, cx| {
+                    let adapter = this.wc_net_adapter_input.read(cx).content().to_string();
+                    match crate::modules::windows_care::apply_dns_preset(&adapter, preset) {
+                        Ok(msg) => {
+                            let dns_now = crate::modules::windows_care::query_adapter_dns(&adapter);
+                            if !dns_now.is_empty() {
+                                this.wc_net_current_dns = Some(dns_now);
+                            }
+                            this.push_wc_log(format!("DNS: {}", preset.label()), true, msg, cx);
+                        }
+                        Err(err) => this.push_wc_log(format!("DNS: {}", preset.label()), false, err, cx),
+                    }
+                },
+            ))
+        };
+
+        let network_card = widgets::card(&theme)
+            .flex_col()
+            .gap(px(10.))
+            .p(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.text)
+                            .child("DNS (IPv4 / IPv6) & Static IP / DHCP (cần quyền Admin)"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .child(
+                                widgets::icon_button(
+                                    "wc-net-open-guide",
+                                    Icon::Book,
+                                    "Xem hướng dẫn & mã lệnh Scan SMB / Máy in / DNS",
+                                    &theme,
+                                )
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.slideover = Some(SlideoverKind::WindowsCareNetGuide);
+                                    cx.notify();
+                                })),
+                            )
+                            .child(
+                                widgets::loading_icon_button(
+                                    "wc-net-refresh-ad",
+                                    Icon::RefreshCw,
+                                    if self.wc_net_adapters_busy {
+                                        "Đang quét card mạng & DNS..."
+                                    } else {
+                                        "Quét lại card mạng & DNS"
+                                    },
+                                    self.wc_net_adapters_busy,
+                                    &theme,
+                                )
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.refresh_wc_net_adapters(window, cx);
+                                })),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(theme.muted)
+                            .child("Card mạng:"),
+                    )
+                    .child(adapter_chips),
+            )
+            .child(self.wc_net_adapter_input.clone())
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(theme.muted)
+                            .child("Đặt DNS nhanh:"),
+                    )
+                    .child(make_dns_btn(
+                        "wc-dns-google",
+                        crate::modules::windows_care::DnsPreset::Google,
+                    ))
+                    .child(make_dns_btn(
+                        "wc-dns-cf",
+                        crate::modules::windows_care::DnsPreset::Cloudflare,
+                    ))
+                    .child(make_dns_btn(
+                        "wc-dns-dhcp",
+                        crate::modules::windows_care::DnsPreset::Dhcp,
+                    )),
+            )
+            .child(
+                div()
+                    .text_size(px(10.))
+                    .text_color(theme.muted)
+                    .child("Google: 8.8.8.8 / 8.8.4.4 · 2001:4860:4860::8888 / ::8844  |  Cloudflare: 1.1.1.1 / 1.0.0.1 · 2606:4700:4700::1111 / ::1001"),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(if self.wc_net_adapters_busy {
+                        theme.accent
+                    } else {
+                        theme.text
+                    })
+                    .child(if self.wc_net_adapters_busy {
+                        "Đang quét card mạng & DNS hiện tại...".to_string()
+                    } else {
+                        match &self.wc_net_current_dns {
+                            Some(dns) => format!("DNS hiện tại: {dns}"),
+                            None => "Bấm nút làm mới để xem DNS hiện tại của card mạng.".to_string(),
+                        }
+                    }),
+            )
+            .when_some(self.wc_net_current_ip.clone(), |d, ip_txt| {
+                d.child(
+                    div()
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.accent)
+                        .child(format!("IP hiện tại: {ip_txt}")),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(div().flex_1().min_w(px(140.)).child(self.wc_net_ip_input.clone()))
+                    .child(div().flex_1().min_w(px(140.)).child(self.wc_net_mask_input.clone()))
+                    .child(div().flex_1().min_w(px(140.)).child(self.wc_net_gw_input.clone())),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        widgets::button_with_icon(
+                            "wc-net-set-static",
+                            Icon::Check,
+                            "Đặt IP tĩnh",
+                            &theme,
+                        )
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            let ad = this.wc_net_adapter_input.read(cx).content().to_string();
+                            let ip = this.wc_net_ip_input.read(cx).content().to_string();
+                            let mask = this.wc_net_mask_input.read(cx).content().to_string();
+                            let gw = this.wc_net_gw_input.read(cx).content().to_string();
+                            match crate::modules::windows_care::apply_static_ip(&ad, &ip, &mask, &gw)
+                            {
+                                Ok(msg) => this.push_wc_log("Đặt IP tĩnh".into(), true, msg, cx),
+                                Err(err) => this.push_wc_log("Đặt IP tĩnh".into(), false, err, cx),
+                            }
+                        })),
+                    )
+                    .child(
+                        widgets::secondary_button("wc-net-set-dhcp", "Về tự động (DHCP)", &theme)
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                let ad = this.wc_net_adapter_input.read(cx).content().to_string();
+                                match crate::modules::windows_care::set_ip_dhcp(&ad) {
+                                    Ok(msg) => this.push_wc_log("Về DHCP".into(), true, msg, cx),
+                                    Err(err) => this.push_wc_log("Về DHCP".into(), false, err, cx),
+                                }
+                            })),
+                    ),
+            );
+
+        let make_tool_btn = |id: &'static str, label: &'static str, target: &'static str| {
+            widgets::secondary_button(id, label, &theme).on_click(cx.listener(
+                move |this, _: &ClickEvent, _, cx| {
+                    if let Err(err) = crate::modules::windows_care::open_printer_tool(target) {
+                        this.push_toast(ToastKind::Danger, err);
+                        cx.notify();
+                    }
+                },
+            ))
+        };
+
+        let printer_card = widgets::card(&theme)
+            .flex_col()
+            .gap(px(10.))
+            .p(px(12.))
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.text)
+                    .child("Máy in & Fix lỗi chia sẻ LAN (Windows 10 ↔ Windows 11)"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(make_tool_btn("wc-pr-ui", "printui /s /t2", "printui"))
+                    .child(make_tool_btn("wc-pr-ctrl", "control printers", "printers"))
+                    .child(make_tool_btn("wc-pr-cred", "Credential Manager", "credentials"))
+                    .child(make_tool_btn("wc-pr-gpedit", "gpedit.msc", "gpedit"))
+                    .child(make_tool_btn("wc-pr-svc", "services.msc", "services")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        widgets::button_with_icon(
+                            "wc-pr-rpc-on",
+                            Icon::ShieldCheck,
+                            "Fix RPC Host (Win10/11)",
+                            &theme,
+                        )
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            match crate::modules::windows_care::apply_printer_rpc_fix(true) {
+                                Ok(msg) => this.push_wc_log("RPC Host Fix".into(), true, msg, cx),
+                                Err(err) => this.push_wc_log("RPC Host Fix".into(), false, err, cx),
+                            }
+                        })),
+                    )
+                    .child(
+                        widgets::secondary_button("wc-pr-rpc-off", "Gỡ RPC Fix", &theme).on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| {
+                                match crate::modules::windows_care::apply_printer_rpc_fix(false) {
+                                    Ok(msg) => this.push_wc_log("Gỡ RPC Fix".into(), true, msg, cx),
+                                    Err(err) => this.push_wc_log("Gỡ RPC Fix".into(), false, err, cx),
+                                }
+                            }),
+                        ),
+                    )
+                    .child(
+                        widgets::button_with_icon(
+                            "wc-pr-pol-on",
+                            Icon::Wrench,
+                            "Policy Named Pipes + P&P (Win11)",
+                            &theme,
+                        )
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            match crate::modules::windows_care::apply_printer_client_policy(true) {
+                                Ok(msg) => this.push_wc_log("Printer Client Policy".into(), true, msg, cx),
+                                Err(err) => this.push_wc_log("Printer Client Policy".into(), false, err, cx),
+                            }
+                        })),
+                    )
+                    .child(
+                        widgets::secondary_button("wc-pr-pol-off", "Hoàn tác Policy", &theme)
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                match crate::modules::windows_care::apply_printer_client_policy(
+                                    false,
+                                ) {
+                                    Ok(msg) => this.push_wc_log("Hoàn tác Printer Policy".into(), true, msg, cx),
+                                    Err(err) => this.push_wc_log("Hoàn tác Printer Policy".into(), false, err, cx),
+                                }
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(theme.muted)
+                    .child("Thêm Windows Credential nhanh (không lưu mật khẩu ra file hay log):"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(div().flex_1().min_w(px(140.)).child(self.wc_cred_host_input.clone()))
+                    .child(div().flex_1().min_w(px(120.)).child(self.wc_cred_user_input.clone()))
+                    .child(div().flex_1().min_w(px(140.)).child(self.wc_cred_pass_input.clone()))
+                    .child(
+                        widgets::button_with_icon(
+                            "wc-pr-cred-add",
+                            Icon::Save,
+                            "Lưu Credential",
+                            &theme,
+                        )
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            let host = this.wc_cred_host_input.read(cx).content().to_string();
+                            let user = this.wc_cred_user_input.read(cx).content().to_string();
+                            let pass = this.wc_cred_pass_input.read(cx).content().to_string();
+                            match crate::modules::windows_care::add_windows_credential(
+                                &host, &user, &pass,
+                            ) {
+                                Ok(msg) => {
+                                    this.wc_cred_pass_input.update(cx, |inp, cx| {
+                                        inp.clear(window, cx);
+                                    });
+                                    this.push_wc_log("Lưu Windows Credential".into(), true, msg, cx);
+                                }
+                                Err(err) => this.push_wc_log("Lưu Windows Credential".into(), false, err, cx),
+                            }
+                        })),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(10.))
+                    .text_color(theme.muted)
+                    .child("Mẹo: trên máy cắm máy in mở control printers → Printer properties → Security → thêm Everyone (Print + Manage documents), rồi tạo Local Port \\\\TEN_MAY\\TEN_SHARE."),
+            );
+
+        let smb_card = widgets::card(&theme)
+            .flex_col()
+            .gap(px(10.))
+            .p(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.text)
+                            .child("Scan SMB (Ricoh / Canon / Brother — không lưu mật khẩu)"),
+                    )
+                    .child(
+                        widgets::icon_button(
+                            "wc-smb-open-guide",
+                            Icon::Book,
+                            "Xem mã lệnh tạo user scan & hướng dẫn đầy đủ",
+                            &theme,
+                        )
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.slideover = Some(SlideoverKind::WindowsCareNetGuide);
+                            cx.notify();
+                        })),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(div().flex_1().min_w(px(140.)).child(self.wc_scan_user_input.clone()))
+                    .child(div().flex_1().min_w(px(160.)).child(self.wc_scan_pass_input.clone()))
+                    .child(
+                        widgets::secondary_button("wc-smb-prefill-scan", "Điền nhanh scan/123456", &theme)
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.wc_scan_user_input.update(cx, |inp, cx| {
+                                    inp.set_content("scan", window, cx);
+                                });
+                                this.wc_scan_pass_input.update(cx, |inp, cx| {
+                                    inp.set_content("123456", window, cx);
+                                });
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        widgets::button_with_icon(
+                            "wc-smb-user-add",
+                            Icon::User,
+                            "Tạo / Cập nhật User Scan",
+                            &theme,
+                        )
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            let user = this.wc_scan_user_input.read(cx).content().to_string();
+                            let pass = this.wc_scan_pass_input.read(cx).content().to_string();
+                            match crate::modules::windows_care::create_scan_user(&user, &pass) {
+                                Ok(msg) => {
+                                    this.wc_scan_pass_input.update(cx, |inp, cx| {
+                                        inp.clear(window, cx);
+                                    });
+                                    this.push_wc_log("Tạo User Scan SMB".into(), true, msg, cx);
+                                }
+                                Err(err) => this.push_wc_log("Tạo User Scan SMB".into(), false, err, cx),
+                            }
+                        })),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        widgets::secondary_button(
+                            "wc-smb-sig-off",
+                            "Tắt SMB Signing ($false)",
+                            &theme,
+                        )
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            match crate::modules::windows_care::set_smb_require_signature(false) {
+                                Ok(msg) => this.push_wc_log("SMB Signing".into(), true, msg, cx),
+                                Err(err) => this.push_wc_log("SMB Signing".into(), false, err, cx),
+                            }
+                        })),
+                    )
+                    .child(
+                        widgets::secondary_button(
+                            "wc-smb-sig-on",
+                            "Bật lại SMB Signing ($true)",
+                            &theme,
+                        )
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            match crate::modules::windows_care::set_smb_require_signature(true) {
+                                Ok(msg) => this.push_wc_log("SMB Signing".into(), true, msg, cx),
+                                Err(err) => this.push_wc_log("SMB Signing".into(), false, err, cx),
+                            }
+                        })),
+                    ),
+            );
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(network_card)
+            .child(printer_card)
+            .child(smb_card)
+            .into_any_element()
+    }
+
     fn wc_safety_tab(
         &mut self,
         quick_launch: AnyElement,
@@ -11664,6 +12515,866 @@ impl AppView {
     fn ensure_td_worker(&mut self) -> &crate::modules::telegram_drive::TdWorkerHandle {
         self.td_worker
             .get_or_insert_with(crate::modules::telegram_drive::TdWorkerHandle::spawn_lazy)
+    }
+
+    fn refresh_dl_aria2_status(&mut self) {
+        let custom = if self.dl_config.aria2c_path.trim().is_empty() {
+            None
+        } else {
+            Some(self.dl_config.aria2c_path.as_str())
+        };
+        let exe = crate::modules::download_manager::detect_aria2c(custom);
+        let ver = exe
+            .as_deref()
+            .and_then(crate::modules::download_manager::aria2c_version);
+        self.dl_aria2_exe = exe;
+        self.dl_aria2_version = ver;
+    }
+
+    fn request_torrent_preview(
+        &mut self,
+        torrent_path: std::path::PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.dl_aria2_exe.is_none() {
+            self.refresh_dl_aria2_status();
+        }
+        let Some(exe) = self.dl_aria2_exe.clone() else {
+            self.showcase_toast(
+                ToastKind::Warning,
+                "Cần cài aria2c (winget) để đọc thông tin và tải file .torrent.",
+                cx,
+            );
+            return;
+        };
+        let default_dir = if self.dl_config.download_dir.trim().is_empty() {
+            crate::modules::download_manager::DownloadManagerConfig::default().download_dir
+        } else {
+            self.dl_config.download_dir.clone()
+        };
+        self.dl_preview_dir_input.update(cx, |inp, cx| {
+            inp.set_content(&default_dir, window, cx);
+        });
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::modules::download_manager::inspect_torrent_file(
+                        &exe,
+                        &torrent_path,
+                        &default_dir,
+                    )
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                match res {
+                    Ok(preview) => {
+                        view.dl_torrent_preview = Some(preview);
+                    }
+                    Err(err) => {
+                        view.showcase_toast(ToastKind::Danger, err, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn start_dl_source(&mut self, raw_source: String, cx: &mut Context<Self>) {
+        self.start_dl_source_to_dir(raw_source, None, cx);
+    }
+
+    fn start_dl_source_to_dir(
+        &mut self,
+        raw_source: String,
+        custom_save_dir: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let source = raw_source.trim().to_string();
+        let kind = match crate::modules::download_manager::classify_source(&source) {
+            Ok(k) => k,
+            Err(err) => {
+                self.showcase_toast(ToastKind::Warning, err, cx);
+                return;
+            }
+        };
+        if self.dl_aria2_exe.is_none() {
+            self.refresh_dl_aria2_status();
+        }
+        let use_aria2 = self.dl_config.auto_use_aria2c && self.dl_aria2_exe.is_some();
+        if kind.is_torrent() && !use_aria2 {
+            self.showcase_toast(
+                ToastKind::Warning,
+                "Tải Torrent / Magnet cần aria2c. Bấm icon cài aria2c (winget) trên thanh tiêu đề!",
+                cx,
+            );
+            return;
+        }
+        let save_dir = match custom_save_dir.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            Some(d) => d,
+            None => {
+                if self.dl_config.download_dir.trim().is_empty() {
+                    crate::modules::download_manager::DownloadManagerConfig::default().download_dir
+                } else {
+                    self.dl_config.download_dir.clone()
+                }
+            }
+        };
+        let title = crate::modules::download_manager::extract_display_title(&source, kind);
+        let id = format!(
+            "dl-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        );
+        let engine = if use_aria2 {
+            crate::modules::download_manager::DownloadEngine::Aria2c
+        } else {
+            crate::modules::download_manager::DownloadEngine::NativeHttp
+        };
+        let log_path = self
+            .paths
+            .as_ref()
+            .map(|p| p.data.join("logs").join(format!("{id}.log")));
+        let item = crate::modules::download_manager::DownloadItem {
+            id: id.clone(),
+            source: source.clone(),
+            kind,
+            title: title.clone(),
+            save_dir: save_dir.clone(),
+            engine,
+            status: crate::modules::download_manager::DmItemStatus::Running,
+            progress_pct: 0.0,
+            speed_text: String::new(),
+            size_text: String::new(),
+            eta_text: String::new(),
+            error: None,
+            pid: None,
+            log_path: log_path.as_ref().map(|p| p.display().to_string()),
+            created_at: crate::modules::license_center::utc_now_iso8601(),
+        };
+        self.dl_items.insert(0, item);
+        crate::modules::download_manager::save_items(
+            self.paths.as_ref().map(|p| p.data.as_path()),
+            &self.dl_items,
+        );
+        let tx = self.dl_tx.clone();
+        if use_aria2 {
+            if let Some(exe) = self.dl_aria2_exe.clone() {
+                let cfg = self.dl_config.clone();
+                let lp = log_path.unwrap_or_else(|| std::path::PathBuf::from(format!("{id}.log")));
+                std::thread::spawn(move || {
+                    crate::modules::download_manager::run_aria2c_download(
+                        id, exe, source, save_dir, cfg, lp, tx,
+                    );
+                });
+            }
+        } else {
+            std::thread::spawn(move || {
+                crate::modules::download_manager::run_native_http_download(
+                    id, source, save_dir, title, tx,
+                );
+            });
+        }
+        cx.notify();
+    }
+
+    fn downloads_screen(&mut self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = *theme;
+        let lang = self.settings.language;
+        let meta = crate::modules::module_meta(crate::modules::ModuleId::Downloads);
+        if self.dl_aria2_exe.is_none() {
+            self.refresh_dl_aria2_status();
+        }
+        let has_aria2 = self.dl_aria2_exe.is_some();
+        let running_count = self
+            .dl_items
+            .iter()
+            .filter(|x| x.status == crate::modules::download_manager::DmItemStatus::Running)
+            .count();
+
+        let header_actions = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .when(!has_aria2, |d| {
+                d.child(
+                    widgets::loading_icon_button(
+                        "dl-install-aria2",
+                        Icon::Download,
+                        if self.dl_install_busy {
+                            "Đang cài aria2c..."
+                        } else {
+                            "Cài aria2c (winget) để tải nhanh & Torrent"
+                        },
+                        self.dl_install_busy,
+                        &theme,
+                    )
+                    .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                        if this.dl_install_busy {
+                            return;
+                        }
+                        this.dl_install_busy = true;
+                        cx.notify();
+                        cx.spawn(async move |this, cx| {
+                            let res = cx
+                                .background_executor()
+                                .spawn(async move {
+                                    crate::modules::download_manager::install_aria2c_via_winget()
+                                })
+                                .await;
+                            let _ = this.update(cx, |view, cx| {
+                                view.dl_install_busy = false;
+                                match res {
+                                    Ok(msg) => {
+                                        view.refresh_dl_aria2_status();
+                                        view.showcase_toast(ToastKind::Success, msg, cx);
+                                    }
+                                    Err(err) => {
+                                        view.showcase_toast(ToastKind::Danger, err, cx);
+                                    }
+                                }
+                                cx.notify();
+                            });
+                        })
+                        .detach();
+                    })),
+                )
+            })
+            .child(
+                widgets::icon_button(
+                    "dl-open-dir",
+                    Icon::FolderOpen,
+                    "Mở thư mục tải về",
+                    &theme,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    let p = std::path::PathBuf::from(&this.dl_config.download_dir);
+                    if let Err(err) =
+                        crate::modules::windows_care::open_target_folder("dl", Some(&p))
+                    {
+                        this.showcase_toast(ToastKind::Danger, err, cx);
+                    }
+                })),
+            )
+            .child(
+                widgets::icon_button(
+                    "dl-config-btn",
+                    Icon::Settings,
+                    crate::i18n::t(lang, "module.settings_btn"),
+                    &theme,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.slideover = Some(SlideoverKind::DownloadsConfig);
+                    cx.notify();
+                })),
+            )
+            .child(
+                widgets::icon_button(
+                    "dl-refresh-engine",
+                    Icon::RefreshCw,
+                    "Kiểm tra lại aria2c",
+                    &theme,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.refresh_dl_aria2_status();
+                    let msg = match &this.dl_aria2_version {
+                        Some(v) => format!("Đã tìm thấy aria2c {v}"),
+                        None => "Chưa thấy aria2c — đang dùng Native HTTP (không tải được Torrent)."
+                            .to_string(),
+                    };
+                    this.showcase_toast(ToastKind::Info, msg, cx);
+                    cx.notify();
+                })),
+            );
+
+        let engine_text = match &self.dl_aria2_version {
+            Some(v) => format!(
+                "Engine: aria2c {v} · {} luồng/server · Torrent OK",
+                self.dl_config.connections_per_server
+            ),
+            None => "Engine: Native HTTP (cài aria2c để tải 16 luồng & Torrent/Magnet)".to_string(),
+        };
+        let engine_color = if has_aria2 {
+            theme.success
+        } else {
+            theme.warning
+        };
+
+        let status_strip = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .px(px(12.))
+            .py(px(8.))
+            .bg(theme.surface)
+            .border_1()
+            .border_color(theme.border)
+            .rounded(theme.r(8.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(icon(
+                        if has_aria2 {
+                            Icon::CircleCheck
+                        } else {
+                            Icon::TriangleAlert
+                        },
+                        13.0,
+                        engine_color,
+                    ))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(engine_color)
+                            .child(engine_text),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(theme.muted)
+                    .child(format!(
+                        "Đang tải: {running_count} · Tổng: {} · Lưu: {}",
+                        self.dl_items.len(),
+                        widgets::truncate(&self.dl_config.download_dir, 40)
+                    )),
+            );
+
+        let add_bar = widgets::card(&theme).p(px(10.)).child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(div().flex_1().min_w(px(0.)).child(self.dl_url_input.clone()))
+                .child(
+                    widgets::secondary_button("dl-pick-torrent", "Chọn .torrent", &theme).on_click(
+                        cx.listener(|_this, _: &ClickEvent, window, cx| {
+                            let rx = cx.prompt_for_paths(PathPromptOptions {
+                                files: true,
+                                directories: false,
+                                multiple: false,
+                                prompt: Some("Chọn file .torrent".into()),
+                            });
+                            let window_handle = window.window_handle();
+                            cx.spawn(async move |this, cx| {
+                                if let Ok(Ok(Some(paths))) = rx.await {
+                                    if let Some(p) = paths.into_iter().next() {
+                                        let p_str = p.display().to_string();
+                                        let _ = this.update(cx, |view, cx| {
+                                            let _ = window_handle.update(cx, |_, window, cx| {
+                                                view.dl_url_input.update(cx, |inp, cx| {
+                                                    inp.set_content(&p_str, window, cx);
+                                                });
+                                            });
+                                            cx.notify();
+                                        });
+                                    }
+                                }
+                            })
+                            .detach();
+                        }),
+                    ),
+                )
+                .child(
+                    widgets::icon_button(
+                        "dl-inspect-btn",
+                        Icon::Search,
+                        "Kiểm tra thông tin (URL / Magnet / .torrent) trước khi tải",
+                        &theme,
+                    )
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        let raw = this.dl_url_input.read(cx).content().to_string();
+                        let trimmed = raw.trim().to_string();
+                        match crate::modules::download_manager::classify_source(&trimmed) {
+                            Ok(crate::modules::download_manager::DownloadKind::Torrent) => {
+                                this.request_torrent_preview(
+                                    std::path::PathBuf::from(&trimmed),
+                                    window,
+                                    cx,
+                                );
+                            }
+                            Ok(crate::modules::download_manager::DownloadKind::Magnet) => {
+                                let title =
+                                    crate::modules::download_manager::extract_display_title(
+                                        &trimmed,
+                                        crate::modules::download_manager::DownloadKind::Magnet,
+                                    );
+                                this.showcase_toast(
+                                    ToastKind::Info,
+                                    format!("Magnet: {title} (cần aria2c để tải metadata/file)."),
+                                    cx,
+                                );
+                            }
+                            Ok(crate::modules::download_manager::DownloadKind::Http) => {
+                                cx.spawn(async move |this, cx| {
+                                    let res = cx
+                                        .background_executor()
+                                        .spawn(async move {
+                                            crate::modules::download_manager::inspect_http_url(
+                                                &trimmed,
+                                            )
+                                        })
+                                        .await;
+                                    let _ = this.update(cx, |view, cx| {
+                                        match res {
+                                            Ok(info) => {
+                                                view.showcase_toast(ToastKind::Success, info, cx);
+                                            }
+                                            Err(err) => {
+                                                view.showcase_toast(ToastKind::Danger, err, cx);
+                                            }
+                                        }
+                                        cx.notify();
+                                    });
+                                })
+                                .detach();
+                            }
+                            Err(err) => {
+                                this.showcase_toast(ToastKind::Warning, err, cx);
+                            }
+                        }
+                    })),
+                )
+                .child(
+                    widgets::button_with_icon("dl-start-btn", Icon::Download, "Tải ngay", &theme)
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            let raw = this.dl_url_input.read(cx).content().to_string();
+                            let trimmed = raw.trim();
+                            if trimmed.is_empty() {
+                                return;
+                            }
+                            if let Ok(crate::modules::download_manager::DownloadKind::Torrent) =
+                                crate::modules::download_manager::classify_source(trimmed)
+                            {
+                                this.request_torrent_preview(
+                                    std::path::PathBuf::from(trimmed),
+                                    window,
+                                    cx,
+                                );
+                            } else {
+                                this.start_dl_source(raw, cx);
+                            }
+                            this.dl_url_input.update(cx, |inp, cx| {
+                                inp.clear(window, cx);
+                            });
+                        })),
+                ),
+        );
+
+        let mut filter_bar = div().flex().flex_wrap().items_center().gap(px(6.));
+        for f in [
+            crate::modules::download_manager::DmFilter::All,
+            crate::modules::download_manager::DmFilter::Active,
+            crate::modules::download_manager::DmFilter::Completed,
+            crate::modules::download_manager::DmFilter::Error,
+            crate::modules::download_manager::DmFilter::Torrent,
+        ] {
+            let active = self.dl_filter == f;
+            filter_bar = filter_bar.child(
+                div()
+                    .id(format!("dl-filter-{}", f.label()))
+                    .cursor_pointer()
+                    .px(px(10.))
+                    .py(px(4.))
+                    .rounded(theme.r(6.))
+                    .text_size(px(11.))
+                    .border_1()
+                    .border_color(if active { theme.accent } else { theme.border })
+                    .bg(if active { theme.accent } else { theme.surface })
+                    .text_color(if active {
+                        theme.on_accent
+                    } else {
+                        theme.text
+                    })
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.dl_filter = f;
+                        cx.notify();
+                    }))
+                    .child(f.label()),
+            );
+        }
+
+        let max_list_h = (self.viewport_height - 295.0).max(220.0);
+        let mut list = div()
+            .id("dl-items-scroll")
+            .w_full()
+            .max_h(px(max_list_h))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(8.));
+
+        let filtered: Vec<_> = self
+            .dl_items
+            .iter()
+            .filter(|it| self.dl_filter.matches(it))
+            .cloned()
+            .collect();
+
+        if filtered.is_empty() {
+            list = list.child(
+                widgets::card(&theme).p(px(18.)).child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme.muted)
+                        .child("Chưa có tác vụ tải nào. Dán link HTTP/HTTPS/FTP, magnet:?, bấm 'Chọn .torrent' hoặc kéo thả trực tiếp file .torrent vào đây."),
+                ),
+            );
+        } else {
+            for item in filtered {
+                let id = item.id.clone();
+                let id_for_right = id.clone();
+                let id_for_btn = id.clone();
+                let src_for_retry = item.source.clone();
+                let src_for_copy = item.source.clone();
+                let dir_for_open = std::path::PathBuf::from(&item.save_dir);
+                let log_opt = item.log_path.as_ref().map(std::path::PathBuf::from);
+                let is_open = self.dl_open_menu.as_deref() == Some(id.as_str());
+                let status_color = match item.status {
+                    crate::modules::download_manager::DmItemStatus::Running => theme.accent,
+                    crate::modules::download_manager::DmItemStatus::Completed => theme.success,
+                    crate::modules::download_manager::DmItemStatus::Error => theme.danger,
+                    _ => theme.muted,
+                };
+                let kind_color = if item.kind.is_torrent() {
+                    theme.warning
+                } else {
+                    theme.accent
+                };
+                let meta_txt = {
+                    let mut parts = vec![item.engine.label().to_string()];
+                    if !item.size_text.is_empty() {
+                        parts.push(item.size_text.clone());
+                    }
+                    if !item.speed_text.is_empty() {
+                        parts.push(format!("DL {}", item.speed_text));
+                    }
+                    if !item.eta_text.is_empty() {
+                        parts.push(format!("ETA {}", item.eta_text));
+                    }
+                    parts.push(item.status.label().to_string());
+                    parts.join(" · ")
+                };
+
+                let more_btn = widgets::icon_button(
+                    format!("dl-ctx-btn-{id}"),
+                    Icon::Ellipsis,
+                    "Thao tác",
+                    &theme,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    if this.dl_open_menu.as_deref() == Some(id_for_btn.as_str())
+                        && this.dl_menu_pos.is_none()
+                    {
+                        this.dl_open_menu = None;
+                    } else {
+                        this.dl_open_menu = Some(id_for_btn.clone());
+                    }
+                    this.dl_menu_pos = None;
+                    this.app_mgr_open_menu = None;
+                    this.dm_open_menu = None;
+                    this.wc_open_menu = None;
+                    this.lic_open_menu = None;
+                    this.td_open_menu = None;
+                    cx.notify();
+                }));
+
+                let mut more_wrap = div().relative().child(more_btn);
+                if is_open {
+                    let id_rm = id.clone();
+                    let mut items = vec![
+                        crate::components::dropdown_menu::menu_item(
+                            format!("dl-ctx-open-{id}"),
+                            "Mở thư mục lưu",
+                            theme.text,
+                            &theme,
+                            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.dl_open_menu = None;
+                                this.dl_menu_pos = None;
+                                if let Err(err) = crate::modules::windows_care::open_target_folder(
+                                    "dl",
+                                    Some(&dir_for_open),
+                                ) {
+                                    this.showcase_toast(ToastKind::Danger, err, cx);
+                                }
+                                cx.notify();
+                            }),
+                        ),
+                        crate::components::dropdown_menu::menu_item(
+                            format!("dl-ctx-retry-{id}"),
+                            "Tải lại",
+                            theme.accent,
+                            &theme,
+                            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.dl_open_menu = None;
+                                this.dl_menu_pos = None;
+                                this.start_dl_source(src_for_retry.clone(), cx);
+                            }),
+                        ),
+                        crate::components::dropdown_menu::menu_item(
+                            format!("dl-ctx-copy-{id}"),
+                            "Sao chép nguồn tải",
+                            theme.muted,
+                            &theme,
+                            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.dl_open_menu = None;
+                                this.dl_menu_pos = None;
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    src_for_copy.clone(),
+                                ));
+                                this.showcase_toast(ToastKind::Info, "Đã sao chép nguồn tải.", cx);
+                                cx.notify();
+                            }),
+                        ),
+                    ];
+                    if let Some(lp) = log_opt {
+                        let title_log = item.title.clone();
+                        items.push(crate::components::dropdown_menu::menu_item(
+                            format!("dl-ctx-log-{id}"),
+                            "Xem log aria2c",
+                            theme.text,
+                            &theme,
+                            cx.listener(move |this, _: &ClickEvent, _, _| {
+                                this.dl_open_menu = None;
+                                this.dl_menu_pos = None;
+                                let shell = crate::services::shell::resolve_shell(
+                                    &this.settings.preferred_shell,
+                                    &this.detected_shells,
+                                );
+                                crate::services::shell::open_log_tail_window(
+                                    shell.as_ref(),
+                                    &lp,
+                                    &title_log,
+                                );
+                            }),
+                        ));
+                    }
+                    items.push(crate::components::dropdown_menu::menu_item(
+                        format!("dl-ctx-del-{id}"),
+                        "Xóa khỏi danh sách",
+                        theme.danger,
+                        &theme,
+                        cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.dl_open_menu = None;
+                            this.dl_menu_pos = None;
+                            this.dl_items.retain(|x| x.id != id_rm);
+                            crate::modules::download_manager::save_items(
+                                this.paths.as_ref().map(|p| p.data.as_path()),
+                                &this.dl_items,
+                            );
+                            cx.notify();
+                        }),
+                    ));
+                    let mut panel = div()
+                        .id(format!("dl-ctx-panel-{id}"))
+                        .w(px(210.))
+                        .p(px(4.))
+                        .bg(theme.surface)
+                        .border_1()
+                        .border_color(theme.border_strong)
+                        .rounded(theme.r(8.))
+                        .when(theme.shadows_enabled, |s| s.shadow_lg())
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.));
+                    for mi in items {
+                        panel = panel.child(mi);
+                    }
+                    more_wrap = more_wrap.child(
+                        deferred(
+                            crate::components::dropdown_menu::anchored_at(self.dl_menu_pos)
+                                .child(panel),
+                        )
+                        .with_priority(800),
+                    );
+                }
+
+                let stop_btn_opt = if item.status
+                    == crate::modules::download_manager::DmItemStatus::Running
+                {
+                    item.pid.map(|pid| {
+                        let stop_id = item.id.clone();
+                        widgets::icon_button(
+                            format!("dl-stop-{stop_id}"),
+                            Icon::CircleX,
+                            "Dừng tải",
+                            &theme,
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            let _ = crate::modules::app_manager::kill_process_tree(pid);
+                            if let Some(it) = this.dl_items.iter_mut().find(|x| x.id == stop_id) {
+                                it.status =
+                                    crate::modules::download_manager::DmItemStatus::Canceled;
+                                it.pid = None;
+                                it.speed_text.clear();
+                                it.eta_text.clear();
+                            }
+                            crate::modules::download_manager::save_items(
+                                this.paths.as_ref().map(|p| p.data.as_path()),
+                                &this.dl_items,
+                            );
+                            cx.notify();
+                        }))
+                    })
+                } else {
+                    None
+                };
+
+                list = list.child(
+                    widgets::card(&theme)
+                        .flex_col()
+                        .gap(px(6.))
+                        .p(px(12.))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                                this.dl_open_menu = Some(id_for_right.clone());
+                                this.dl_menu_pos = Some(ev.position);
+                                this.app_mgr_open_menu = None;
+                                this.dm_open_menu = None;
+                                this.wc_open_menu = None;
+                                this.lic_open_menu = None;
+                                this.td_open_menu = None;
+                                cx.stop_propagation();
+                                cx.notify();
+                            }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .min_w(px(0.))
+                                        .flex_1()
+                                        .child(
+                                            div()
+                                                .px(px(6.))
+                                                .py(px(1.))
+                                                .rounded(theme.r(4.))
+                                                .bg(kind_color.opacity(0.15))
+                                                .text_size(px(10.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(kind_color)
+                                                .child(item.kind.label()),
+                                        )
+                                        .child(
+                                            div()
+                                                .min_w(px(0.))
+                                                .truncate()
+                                                .text_size(px(13.))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(theme.text)
+                                                .child(item.title.clone()),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.))
+                                        .child(
+                                            div()
+                                                .text_size(px(11.))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(status_color)
+                                                .child(format!("{:.0}%", item.progress_pct)),
+                                        )
+                                        .when_some(stop_btn_opt, |d, b| d.child(b))
+                                        .child(more_wrap),
+                                ),
+                        )
+                        .child(widgets::progress_bar(
+                            format!("dl-prog-{}", item.id),
+                            (item.progress_pct / 100.0).clamp(0.0, 1.0),
+                            status_color,
+                            theme.bg_alt,
+                            &theme,
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .text_size(px(10.))
+                                .text_color(theme.muted)
+                                .child(meta_txt)
+                                .when_some(item.error.clone(), |d, err| {
+                                    d.child(
+                                        div()
+                                            .text_color(theme.danger)
+                                            .child(widgets::truncate(&err, 64)),
+                                    )
+                                }),
+                        ),
+                );
+            }
+        }
+
+        div()
+            .id("downloads-drop-zone")
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
+                let torrents: Vec<std::path::PathBuf> = paths
+                    .paths()
+                    .iter()
+                    .filter(|p| {
+                        p.extension()
+                            .and_then(|e| e.to_str())
+                            .is_some_and(|e| e.eq_ignore_ascii_case("torrent"))
+                    })
+                    .cloned()
+                    .collect();
+                if let Some(first) = torrents.first().cloned() {
+                    this.request_torrent_preview(first, window, cx);
+                    if torrents.len() > 1 {
+                        this.showcase_toast(
+                            ToastKind::Info,
+                            format!(
+                                "Đang kiểm tra thông tin torrent đầu tiên (trong {} file .torrent).",
+                                torrents.len()
+                            ),
+                            cx,
+                        );
+                    }
+                } else if !paths.paths().is_empty() {
+                    this.showcase_toast(
+                        ToastKind::Warning,
+                        "Chỉ hỗ trợ kéo thả file .torrent.",
+                        cx,
+                    );
+                }
+                cx.notify();
+            }))
+            .child(crate::components::page_header::render(
+                "Tải tệp & Torrent",
+                Some(crate::i18n::t(lang, meta.description_i18n_key).into()),
+                &theme,
+                Some(header_actions.into_any_element()),
+            ))
+            .child(status_strip)
+            .child(add_bar)
+            .child(filter_bar)
+            .child(list)
     }
 
     fn telegram_drive_screen(&mut self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
@@ -16972,6 +18683,8 @@ impl AppView {
             SlideoverKind::DataManagerConfig => self.data_manager_config_slideover_body(theme, cx),
             SlideoverKind::WindowsCareConfig => self.windows_care_config_slideover_body(theme),
             SlideoverKind::WindowsCareHistory => self.windows_care_history_slideover_body(theme),
+            SlideoverKind::WindowsCareNetGuide => self.wc_net_guide_slideover_body(theme, cx),
+            SlideoverKind::DownloadsConfig => self.downloads_config_slideover_body(theme, cx),
             SlideoverKind::LicenseCenterConfig => self.license_center_config_slideover_body(theme, cx),
         }
     }
@@ -18748,6 +20461,107 @@ impl AppView {
             .into_any_element()
     }
 
+    fn wc_net_guide_slideover_body(
+        &self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = *theme;
+        let blocks: Vec<(&'static str, &'static str, &'static str)> = vec![
+            (
+                "1. Tạo tài khoản Scan SMB (mật khẩu không bao giờ hết hạn)",
+                "Chạy bằng CMD/PowerShell Admin trên máy nhận file scan. Khuyên dùng Set-LocalUser thay cho wmic đã bị Microsoft bỏ trên Win11 24H2:",
+                "net user scan \"123456\" /add\nSet-LocalUser -Name \"scan\" -PasswordNeverExpires $true\nnet user scan",
+            ),
+            (
+                "2. Tắt SMB Signing cho máy photocopy đời cũ (Ricoh / Canon / Brother)",
+                "Chỉ tắt khi máy photo báo lỗi không kết nối được thư mục SMB share:",
+                "Set-SmbClientConfiguration -RequireSecuritySignature $false -Force",
+            ),
+            (
+                "3. Fix chia sẻ máy in — Trên MÁY CẮM MÁY IN (Host Win10/11)",
+                "Thêm RpcAuthnLevelExemption = 1 rồi khởi động lại Print Spooler. Sau đó mở control printers → Printer properties → Security → thêm Everyone (Allow: Print + Manage documents).",
+                "New-Item -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Print' -Force | Out-Null\nSet-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Print' -Name RpcAuthnLevelExemption -Value 1 -Type DWord\nRestart-Service Spooler -Force",
+            ),
+            (
+                "4. Fix chia sẻ máy in — Trên MÁY KHÁCH (Client Win11)",
+                "Bật RPC over named pipes và Point & Print policy, sau đó gpupdate /force. Hoặc mở gpedit.msc → Computer Configuration → Administrative Templates → Printers.",
+                "New-Item -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Printers\\RPC' -Force | Out-Null\nSet-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Printers\\RPC' -Name RpcUseNamedPipeProtocol -Value 1 -Type DWord\nSet-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Printers\\RPC' -Name RpcProtocols -Value 7 -Type DWord\nNew-Item -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Printers\\PointAndPrint' -Force | Out-Null\nSet-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Printers\\PointAndPrint' -Name Restricted -Value 0 -Type DWord\nSet-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Printers\\PointAndPrint' -Name NoWarningNoElevationOnInstall -Value 1 -Type DWord\ngpupdate /force",
+            ),
+            (
+                "5. Lưu Windows Credential & kết nối Local Port",
+                "Mở Credential Manager → Windows Credentials → Add a Windows credential (hoặc dùng cmdkey). Sau đó tạo Local Port dạng \\\\TEN_MAY\\TEN_SHARE:",
+                "cmdkey /add:DESKTOP-DT03IGN /user:Administrator /pass:MAT_KHAU\n# Local Port:\n\\\\DESKTOP-DT03IGN\\ttdvth",
+            ),
+            (
+                "6. Đặt Static IP / DHCP & DNS (IPv4 + IPv6)",
+                "Lệnh netsh mẫu cho card Wi-Fi (đổi thành Ethernet nếu dùng dây mạng):",
+                "# Static IP:\nnetsh interface ipv4 set address name=\"Wi-Fi\" static 192.168.3.180 255.255.255.0 192.168.3.1\n\n# DHCP:\nnetsh interface ipv4 set address name=\"Wi-Fi\" source=dhcp\n\n# Google DNS:\nSet-DnsClientServerAddress -InterfaceAlias 'Wi-Fi' -ServerAddresses @('8.8.8.8','8.8.4.4','2001:4860:4860::8888','2001:4860:4860::8844')\n\n# Cloudflare DNS:\nSet-DnsClientServerAddress -InterfaceAlias 'Wi-Fi' -ServerAddresses @('1.1.1.1','1.0.0.1','2606:4700:4700::1111','2606:4700:4700::1001')",
+            ),
+        ];
+
+        let mut col = div().flex().flex_col().gap(px(10.));
+        for (idx, (title, desc, code)) in blocks.into_iter().enumerate() {
+            let code_copy = code.to_string();
+            col = col.child(
+                widgets::card(&theme)
+                    .flex_col()
+                    .gap(px(6.))
+                    .p(px(12.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_start()
+                            .justify_between()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.text)
+                                    .child(title),
+                            )
+                            .child(
+                                widgets::icon_button(
+                                    format!("wc-guide-copy-{idx}"),
+                                    Icon::Copy,
+                                    "Sao chép lệnh",
+                                    &theme,
+                                )
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        code_copy.clone(),
+                                    ));
+                                    this.push_toast(ToastKind::Info, "Đã sao chép lệnh.");
+                                    cx.notify();
+                                })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(theme.muted)
+                            .child(desc),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .p(px(8.))
+                            .rounded(theme.r(6.))
+                            .bg(theme.bg_alt)
+                            .border_1()
+                            .border_color(theme.border)
+                            .text_size(px(10.))
+                            .text_color(theme.accent)
+                            .child(code),
+                    ),
+            );
+        }
+        col.into_any_element()
+    }
+
     fn windows_care_history_slideover_body(&self, theme: &Theme) -> AnyElement {
         if self.wc_history.is_empty() {
             return widgets::card(theme)
@@ -18762,72 +20576,557 @@ impl AppView {
         }
         let mut col = div().flex().flex_col().gap(px(8.));
         for h in &self.wc_history {
+            let short_ts = h.timestamp.replace('T', " ").trim_end_matches('Z').to_string();
             col = col.child(
-                widgets::card(theme).p(px(10.)).child(
+                widgets::card(theme)
+                    .flex_col()
+                    .gap(px(4.))
+                    .p(px(10.))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_start()
+                            .gap(px(6.))
+                            .child(
+                                div().flex_none().pt(px(2.)).child(icon(
+                                    if h.ok {
+                                        Icon::CircleCheck
+                                    } else {
+                                        Icon::CircleX
+                                    },
+                                    13.0,
+                                    if h.ok {
+                                        theme.success
+                                    } else {
+                                        theme.danger
+                                    },
+                                )),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(if h.ok {
+                                        theme.text
+                                    } else {
+                                        theme.danger
+                                    })
+                                    .child(h.title.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .pl(px(19.))
+                            .flex()
+                            .items_end()
+                            .justify_between()
+                            .gap(px(10.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .text_size(px(10.))
+                                    .text_color(if h.ok {
+                                        theme.muted
+                                    } else {
+                                        theme.warning
+                                    })
+                                    .child(h.detail.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_size(px(10.))
+                                    .text_color(theme.muted)
+                                    .child(short_ts),
+                            ),
+                    ),
+            );
+        }
+        col.into_any_element()
+    }
+
+    fn dl_torrent_preview_modal(
+        &mut self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = *theme;
+        let Some(preview) = self.dl_torrent_preview.clone() else {
+            return div().into_any_element();
+        };
+        let mut files_list = div()
+            .id("dl-torrent-files-scroll")
+            .w_full()
+            .max_h(px(220.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .p(px(8.))
+            .bg(theme.bg_alt)
+            .border_1()
+            .border_color(theme.border)
+            .rounded(theme.r(6.));
+        if preview.files.is_empty() {
+            files_list = files_list.child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(theme.muted)
+                    .child("Không có danh sách file chi tiết."),
+            );
+        } else {
+            for f in &preview.files {
+                files_list = files_list.child(
                     div()
                         .flex()
-                        .items_start()
+                        .items_center()
                         .justify_between()
-                        .gap(px(10.))
+                        .gap(px(8.))
+                        .text_size(px(11.))
                         .child(
                             div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.))
                                 .min_w(px(0.))
                                 .flex_1()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(6.))
-                                        .child(icon(
-                                            if h.ok {
-                                                Icon::CircleCheck
-                                            } else {
-                                                Icon::CircleX
-                                            },
-                                            12.0,
-                                            if h.ok {
-                                                theme.success
-                                            } else {
-                                                theme.danger
-                                            },
-                                        ))
-                                        .child(
-                                            div()
-                                                .text_size(px(12.))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(if h.ok {
-                                                    theme.text
-                                                } else {
-                                                    theme.danger
-                                                })
-                                                .child(h.title.clone()),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(10.))
-                                        .text_color(if h.ok {
-                                            theme.muted
-                                        } else {
-                                            theme.warning
-                                        })
-                                        .child(h.detail.clone()),
-                                ),
+                                .truncate()
+                                .text_color(theme.text)
+                                .child(format!("#{}  {}", f.index, f.path)),
                         )
                         .child(
                             div()
                                 .flex_none()
-                                .text_size(px(10.))
                                 .text_color(theme.muted)
-                                .child(h.timestamp.clone()),
+                                .child(f.size_text.clone()),
+                        ),
+                );
+            }
+        }
+
+        let src_confirm = preview.source.clone();
+        deferred(
+            div()
+                .id("dl-torrent-preview-backdrop")
+                .absolute()
+                .inset_0()
+                .bg(gpui::hsla(0.0, 0.0, 0.0, 0.55))
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                        this.dl_torrent_preview = None;
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    div()
+                        .id("dl-torrent-preview-card")
+                        .w(px(580.))
+                        .max_w(relative(0.92))
+                        .p(px(18.))
+                        .bg(theme.surface)
+                        .border_1()
+                        .border_color(theme.border_strong)
+                        .rounded(theme.r(10.))
+                        .when(theme.shadows_enabled, |s| s.shadow_lg())
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_size(px(15.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.text)
+                                        .child("Kiểm tra thông tin Torrent trước khi tải"),
+                                )
+                                .child(
+                                    widgets::icon_button(
+                                        "dl-tp-close",
+                                        Icon::X,
+                                        "Đóng",
+                                        &theme,
+                                    )
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.dl_torrent_preview = None;
+                                        cx.notify();
+                                    })),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(3.))
+                                .text_size(px(12.))
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.text)
+                                        .child(format!("Tên: {}", preview.title)),
+                                )
+                                .when(!preview.total_size.is_empty(), |d| {
+                                    d.child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .text_color(theme.muted)
+                                            .child(format!(
+                                                "Tổng dung lượng: {} · Số file: {}",
+                                                preview.total_size,
+                                                preview.files.len()
+                                            )),
+                                    )
+                                })
+                                .when(!preview.info_hash.is_empty(), |d| {
+                                    d.child(
+                                        div()
+                                            .text_size(px(10.))
+                                            .text_color(theme.muted)
+                                            .child(format!("Info Hash: {}", preview.info_hash)),
+                                    )
+                                }),
+                        )
+                        .child(files_list)
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.))
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(theme.muted)
+                                        .child("Thư mục lưu file tải về:"),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w(px(0.))
+                                                .child(self.dl_preview_dir_input.clone()),
+                                        )
+                                        .child(
+                                            widgets::icon_button(
+                                                "dl-tp-pick-dir",
+                                                Icon::FolderOpen,
+                                                "Chọn thư mục lưu",
+                                                &theme,
+                                            )
+                                            .on_click(cx.listener(
+                                                |_this, _: &ClickEvent, window, cx| {
+                                                    let rx = cx.prompt_for_paths(PathPromptOptions {
+                                                        files: false,
+                                                        directories: true,
+                                                        multiple: false,
+                                                        prompt: Some(
+                                                            "Chọn thư mục lưu torrent".into(),
+                                                        ),
+                                                    });
+                                                    let wh = window.window_handle();
+                                                    cx.spawn(async move |this, cx| {
+                                                        if let Ok(Ok(Some(paths))) = rx.await {
+                                                            if let Some(p) =
+                                                                paths.into_iter().next()
+                                                            {
+                                                                let p_str =
+                                                                    p.display().to_string();
+                                                                let _ = this.update(cx, |v, cx| {
+                                                                    let _ = wh.update(
+                                                                        cx,
+                                                                        |_, window, cx| {
+                                                                            v.dl_preview_dir_input
+                                                                                .update(
+                                                                                    cx,
+                                                                                    |inp, cx| {
+                                                                                        inp.set_content(
+                                                                                            &p_str,
+                                                                                            window,
+                                                                                            cx,
+                                                                                        );
+                                                                                    },
+                                                                                );
+                                                                        },
+                                                                    );
+                                                                    cx.notify();
+                                                                });
+                                                            }
+                                                        }
+                                                    })
+                                                    .detach();
+                                                },
+                                            )),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_end()
+                                .gap(px(8.))
+                                .pt(px(4.))
+                                .child(
+                                    widgets::secondary_button("dl-tp-cancel", "Hủy", &theme)
+                                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                            this.dl_torrent_preview = None;
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    widgets::button_with_icon(
+                                        "dl-tp-confirm",
+                                        Icon::Download,
+                                        "Xác nhận tải",
+                                        &theme,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _: &ClickEvent, _, cx| {
+                                            let dir = this
+                                                .dl_preview_dir_input
+                                                .read(cx)
+                                                .content()
+                                                .to_string();
+                                            this.dl_torrent_preview = None;
+                                            this.start_dl_source_to_dir(
+                                                src_confirm.clone(),
+                                                Some(dir),
+                                                cx,
+                                            );
+                                            cx.notify();
+                                        },
+                                    )),
+                                ),
                         ),
                 ),
-            );
-        }
-        col.into_any_element()
+        )
+        .with_priority(820)
+        .into_any_element()
+    }
+
+    fn downloads_config_slideover_body(
+        &mut self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = *theme;
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(
+                widgets::card(&theme)
+                    .flex_col()
+                    .gap(px(8.))
+                    .p(px(12.))
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.text)
+                            .child("Động cơ tải (aria2c / Native HTTP)"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(theme.muted)
+                            .child("Mã nguồn mở tham khảo: aria2 (CLI đa giao thức), Motrix (GUI trên aria2), Gopeed (Go), rqbit (BitTorrent thuần Rust). App không đóng gói sẵn file thực thi bên thứ ba."),
+                    )
+                    .child(div().text_size(px(11.)).text_color(theme.muted).child("Đường dẫn aria2c.exe (để trống để tự tìm):"))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(div().flex_1().min_w(px(0.)).child(self.dl_aria2_path_input.clone()))
+                            .child(
+                                widgets::icon_button(
+                                    "dl-cfg-pick-aria2",
+                                    Icon::FolderOpen,
+                                    "Chọn file aria2c.exe",
+                                    &theme,
+                                )
+                                .on_click(cx.listener(|_this, _: &ClickEvent, window, cx| {
+                                    let rx = cx.prompt_for_paths(PathPromptOptions {
+                                        files: true,
+                                        directories: false,
+                                        multiple: false,
+                                        prompt: Some("Chọn file aria2c.exe".into()),
+                                    });
+                                    let wh = window.window_handle();
+                                    cx.spawn(async move |this, cx| {
+                                        if let Ok(Ok(Some(paths))) = rx.await {
+                                            if let Some(p) = paths.into_iter().next() {
+                                                let p_str = p.display().to_string();
+                                                let _ = this.update(cx, |v, cx| {
+                                                    let _ = wh.update(cx, |_, window, cx| {
+                                                        v.dl_aria2_path_input.update(
+                                                            cx,
+                                                            |inp, cx| {
+                                                                inp.set_content(&p_str, window, cx);
+                                                            },
+                                                        );
+                                                    });
+                                                    cx.notify();
+                                                });
+                                            }
+                                        }
+                                    })
+                                    .detach();
+                                })),
+                            ),
+                    )
+                    .child(div().text_size(px(11.)).text_color(theme.muted).child("Thư mục lưu file tải về:"))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(div().flex_1().min_w(px(0.)).child(self.dl_dir_input.clone()))
+                            .child(
+                                widgets::icon_button(
+                                    "dl-cfg-pick-dir",
+                                    Icon::FolderOpen,
+                                    "Chọn thư mục lưu file tải về",
+                                    &theme,
+                                )
+                                .on_click(cx.listener(|_this, _: &ClickEvent, window, cx| {
+                                    let rx = cx.prompt_for_paths(PathPromptOptions {
+                                        files: false,
+                                        directories: true,
+                                        multiple: false,
+                                        prompt: Some("Chọn thư mục lưu file tải về".into()),
+                                    });
+                                    let wh = window.window_handle();
+                                    cx.spawn(async move |this, cx| {
+                                        if let Ok(Ok(Some(paths))) = rx.await {
+                                            if let Some(p) = paths.into_iter().next() {
+                                                let p_str = p.display().to_string();
+                                                let _ = this.update(cx, |v, cx| {
+                                                    let _ = wh.update(cx, |_, window, cx| {
+                                                        v.dl_dir_input.update(cx, |inp, cx| {
+                                                            inp.set_content(&p_str, window, cx);
+                                                        });
+                                                    });
+                                                    cx.notify();
+                                                });
+                                            }
+                                        }
+                                    })
+                                    .detach();
+                                })),
+                            ),
+                    )
+                    .child(div().text_size(px(11.)).text_color(theme.muted).child("Số kết nối song song mỗi server (1–16):"))
+                    .child(self.dl_conn_input.clone())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                widgets::button_with_icon(
+                                    "dl-cfg-save",
+                                    Icon::Save,
+                                    "Lưu cấu hình",
+                                    &theme,
+                                )
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    let p = this.dl_aria2_path_input.read(cx).content().to_string();
+                                    let d = this.dl_dir_input.read(cx).content().to_string();
+                                    let c = this
+                                        .dl_conn_input
+                                        .read(cx)
+                                        .content()
+                                        .trim()
+                                        .parse::<u8>()
+                                        .unwrap_or(16)
+                                        .clamp(1, 16);
+                                    this.dl_config.aria2c_path = p.trim().to_string();
+                                    this.dl_config.download_dir = d.trim().to_string();
+                                    this.dl_config.connections_per_server = c;
+                                    match this.dl_config.save(
+                                        this.paths.as_ref().map(|p| p.data.as_path()),
+                                    ) {
+                                        Ok(()) => {
+                                            this.refresh_dl_aria2_status();
+                                            this.showcase_toast(
+                                                ToastKind::Success,
+                                                "Đã lưu cấu hình Trình tải xuống.",
+                                                cx,
+                                            );
+                                        }
+                                        Err(err) => {
+                                            this.showcase_toast(ToastKind::Danger, err, cx);
+                                        }
+                                    }
+                                    cx.notify();
+                                })),
+                            )
+                            .child(
+                                widgets::loading_button(
+                                    "dl-cfg-install-aria2",
+                                    "Cài aria2c (winget)",
+                                    "Đang cài...",
+                                    self.dl_install_busy,
+                                    &theme,
+                                )
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    if this.dl_install_busy {
+                                        return;
+                                    }
+                                    this.dl_install_busy = true;
+                                    cx.notify();
+                                    cx.spawn(async move |this, cx| {
+                                        let res = cx
+                                            .background_executor()
+                                            .spawn(async move {
+                                                crate::modules::download_manager::install_aria2c_via_winget()
+                                            })
+                                            .await;
+                                        let _ = this.update(cx, |view, cx| {
+                                            view.dl_install_busy = false;
+                                            match res {
+                                                Ok(msg) => {
+                                                    view.refresh_dl_aria2_status();
+                                                    view.showcase_toast(
+                                                        ToastKind::Success,
+                                                        msg,
+                                                        cx,
+                                                    );
+                                                }
+                                                Err(err) => {
+                                                    view.showcase_toast(
+                                                        ToastKind::Danger,
+                                                        err,
+                                                        cx,
+                                                    );
+                                                }
+                                            }
+                                            cx.notify();
+                                        });
+                                    })
+                                    .detach();
+                                })),
+                            ),
+                    ),
+            )
+            .into_any_element()
     }
 
     fn windows_care_config_slideover_body(&self, theme: &Theme) -> AnyElement {
@@ -20595,6 +22894,7 @@ fn screen_icon(screen: Screen) -> Icon {
         Screen::WindowsCare => Icon::Wrench,
         Screen::LicenseCenter => Icon::ShieldCheck,
         Screen::TelegramDrive => Icon::HardDrive,
+        Screen::Downloads => Icon::Download,
         Screen::YtDlp => Icon::Rocket,
         Screen::Updates => Icon::RefreshCw,
         Screen::Resources => Icon::FolderOpen,

@@ -5,6 +5,7 @@
 
 pub mod app_manager;
 pub mod data_manager;
+pub mod download_manager;
 pub mod license_center;
 pub mod telegram_drive;
 pub mod windows_care;
