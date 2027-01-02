@@ -27,7 +27,9 @@ function Save-TMWindowsUpdateOwnedPolicies {
     )
     if (-not $Registry -or @($Registry).Count -eq 0) { return $true }
     try {
-        New-Item -Path $script:TMWindowsUpdateMarkerPath -Force | Out-Null
+        if (-not (Test-Path -LiteralPath $script:TMWindowsUpdateMarkerPath)) {
+            New-Item -Path $script:TMWindowsUpdateMarkerPath -Force | Out-Null
+        }
         foreach ($entry in @($Registry)) {
             Set-ItemProperty -Path $script:TMWindowsUpdateMarkerPath -Name $entry.Name -Value ([int]$entry.Value) -Type DWord -ErrorAction Stop
         }
@@ -532,7 +534,9 @@ function Invoke-TMWindowsUpdatePlan {
     $appliedRegistry = @()
     foreach ($entry in @($plan.Registry)) {
         try {
-            New-Item -Path $entry.Path -Force | Out-Null
+            if (-not (Test-Path -LiteralPath $entry.Path)) {
+                New-Item -Path $entry.Path -Force | Out-Null
+            }
             Set-ItemProperty -Path $entry.Path -Name $entry.Name -Value $entry.Value -Type DWord -ErrorAction Stop
             Write-Success "Set $($entry.Name) = $($entry.Value)"
             $appliedRegistry += $entry

@@ -191,7 +191,7 @@ $global:TM_EMBEDDED_QUICK_COMMANDS = @'
     "group": "Printer",
     "name": "Fix Printer RPC Auth (Host Win10/11)",
     "description": "Sets RpcAuthnLevelExemption=1 and restarts Print Spooler",
-    "command": "New-Item -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Print' -Force | Out-Null; Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Print' -Name RpcAuthnLevelExemption -Value 1 -Type DWord; Restart-Service Spooler -Force",
+    "command": "if (-not (Test-Path -LiteralPath 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Print')) { New-Item -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Print' -Force | Out-Null }; Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Print' -Name RpcAuthnLevelExemption -Value 1 -Type DWord; Restart-Service Spooler -Force",
     "type": "powershell",
     "requiresAdmin": true,
     "changesSystem": true,
@@ -202,7 +202,7 @@ $global:TM_EMBEDDED_QUICK_COMMANDS = @'
     "group": "Printer",
     "name": "Fix Printer RPC Named Pipes + Point & Print (Win11 Client)",
     "description": "Enables RPC over named pipes, Point & Print policy, and runs gpupdate /force",
-    "command": "New-Item -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Printers\\RPC' -Force | Out-Null; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Printers\\RPC' -Name RpcUseNamedPipeProtocol -Value 1 -Type DWord; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Printers\\RPC' -Name RpcProtocols -Value 7 -Type DWord; New-Item -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Printers\\PointAndPrint' -Force | Out-Null; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Printers\\PointAndPrint' -Name Restricted -Value 0 -Type DWord; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Printers\\PointAndPrint' -Name NoWarningNoElevationOnInstall -Value 1 -Type DWord; gpupdate /force",
+    "command": "if (-not (Test-Path -LiteralPath 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Printers\\RPC')) { New-Item -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Printers\\RPC' -Force | Out-Null }; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Printers\\RPC' -Name RpcUseNamedPipeProtocol -Value 1 -Type DWord; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Printers\\RPC' -Name RpcProtocols -Value 7 -Type DWord; if (-not (Test-Path -LiteralPath 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Printers\\PointAndPrint')) { New-Item -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Printers\\PointAndPrint' -Force | Out-Null }; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Printers\\PointAndPrint' -Name Restricted -Value 0 -Type DWord; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Printers\\PointAndPrint' -Name NoWarningNoElevationOnInstall -Value 1 -Type DWord; gpupdate /force",
     "type": "powershell",
     "requiresAdmin": true,
     "changesSystem": true,
@@ -4306,7 +4306,9 @@ function Save-TMWindowsUpdateOwnedPolicies {
     )
     if (-not $Registry -or @($Registry).Count -eq 0) { return $true }
     try {
-        New-Item -Path $script:TMWindowsUpdateMarkerPath -Force | Out-Null
+        if (-not (Test-Path -LiteralPath $script:TMWindowsUpdateMarkerPath)) {
+            New-Item -Path $script:TMWindowsUpdateMarkerPath -Force | Out-Null
+        }
         foreach ($entry in @($Registry)) {
             Set-ItemProperty -Path $script:TMWindowsUpdateMarkerPath -Name $entry.Name -Value ([int]$entry.Value) -Type DWord -ErrorAction Stop
         }
@@ -4811,7 +4813,9 @@ function Invoke-TMWindowsUpdatePlan {
     $appliedRegistry = @()
     foreach ($entry in @($plan.Registry)) {
         try {
-            New-Item -Path $entry.Path -Force | Out-Null
+            if (-not (Test-Path -LiteralPath $entry.Path)) {
+                New-Item -Path $entry.Path -Force | Out-Null
+            }
             Set-ItemProperty -Path $entry.Path -Name $entry.Name -Value $entry.Value -Type DWord -ErrorAction Stop
             Write-Success "Set $($entry.Name) = $($entry.Value)"
             $appliedRegistry += $entry

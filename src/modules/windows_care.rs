@@ -215,6 +215,21 @@ pub const CLEANUP_CATALOG: [CleanupTargetSpec; 15] = [
     },
 ];
 
+fn is_symlink_or_reparse_point(meta: &std::fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    false
+}
+
 /// Walks up to `max_files` entries in `root` to estimate size without stalling on huge trees.
 pub fn measure_dir_size_bounded(root: &std::path::Path, max_files: usize) -> (u64, bool) {
     let mut total: u64 = 0;
@@ -228,11 +243,15 @@ pub fn measure_dir_size_bounded(root: &std::path::Path, max_files: usize) -> (u6
             if seen >= max_files {
                 return (total, true);
             }
-            let Ok(meta) = entry.metadata() else {
+            let path = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
                 continue;
             };
+            if is_symlink_or_reparse_point(&meta) {
+                continue;
+            }
             if meta.is_dir() {
-                stack.push(entry.path());
+                stack.push(path);
             } else if meta.is_file() {
                 total = total.saturating_add(meta.len());
                 seen += 1;
@@ -368,20 +387,33 @@ pub fn empty_recycle_bin() -> Result<(), String> {
 }
 
 /// Safely removes children inside `dir` without deleting `dir` itself.
-/// Locked or permission-denied entries are counted in `skipped`.
+/// Symlinks / Windows reparse points (junctions), locked, or permission-denied entries
+/// are never traversed and are counted in `skipped`.
 pub fn clean_target_dir(dir: &std::path::Path) -> Result<CleanResult, String> {
     if !dir.exists() {
         return Ok(CleanResult::default());
+    }
+    if let Ok(root_meta) = std::fs::symlink_metadata(dir) {
+        if is_symlink_or_reparse_point(&root_meta) {
+            return Err(format!(
+                "Từ chối dọn thư mục symlink/junction: {}",
+                dir.display()
+            ));
+        }
     }
     let entries = std::fs::read_dir(dir)
         .map_err(|e| format!("Không thể đọc thư mục {}: {e}", dir.display()))?;
     let mut res = CleanResult::default();
     for entry in entries.flatten() {
         let path = entry.path();
-        let Ok(meta) = entry.metadata() else {
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
             res.skipped += 1;
             continue;
         };
+        if is_symlink_or_reparse_point(&meta) {
+            res.skipped += 1;
+            continue;
+        }
         if meta.is_file() {
             let len = meta.len();
             if std::fs::remove_file(&path).is_ok() {
@@ -1330,7 +1362,7 @@ pub const TWEAK_CATALOG: [TweakSpec; 27] = [
         category: "Quyền riêng tư",
         title: "Giảm Telemetry xuống mức Security/Basic",
         description: "Hạn chế dữ liệu chẩn đoán gửi về Microsoft.",
-        apply_cmd: "New-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\DataCollection' -Name AllowTelemetry -Value 0 -PropertyType DWord -Force",
+        apply_cmd: "if (-not (Test-Path -LiteralPath 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\DataCollection')) { New-Item -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\DataCollection' -Force | Out-Null }; New-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\DataCollection' -Name AllowTelemetry -Value 0 -PropertyType DWord -Force",
         revert_cmd: "Remove-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\DataCollection' -Name AllowTelemetry -ErrorAction SilentlyContinue",
         requires_admin: true,
     },
@@ -1339,7 +1371,7 @@ pub const TWEAK_CATALOG: [TweakSpec; 27] = [
         category: "Quyền riêng tư",
         title: "Tắt Advertising ID",
         description: "Ngăn ứng dụng theo dõi quảng cáo cá nhân hóa.",
-        apply_cmd: "New-Item -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\AdvertisingInfo' -Force | Out-Null; Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\AdvertisingInfo' -Name Enabled -Value 0 -Type DWord",
+        apply_cmd: "if (-not (Test-Path -LiteralPath 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\AdvertisingInfo')) { New-Item -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\AdvertisingInfo' -Force | Out-Null }; Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\AdvertisingInfo' -Name Enabled -Value 0 -Type DWord",
         revert_cmd: "Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\AdvertisingInfo' -Name Enabled -Value 1 -Type DWord",
         requires_admin: false,
     },
@@ -1348,7 +1380,7 @@ pub const TWEAK_CATALOG: [TweakSpec; 27] = [
         category: "Giao diện",
         title: "Tắt tìm kiếm Bing trong Start Menu",
         description: "Start Menu chỉ tìm tệp/app cục bộ cho nhanh và gọn.",
-        apply_cmd: "New-Item -Path 'HKCU:\\Software\\Policies\\Microsoft\\Windows\\Explorer' -Force | Out-Null; Set-ItemProperty -Path 'HKCU:\\Software\\Policies\\Microsoft\\Windows\\Explorer' -Name DisableSearchBoxSuggestions -Value 1 -Type DWord",
+        apply_cmd: "if (-not (Test-Path -LiteralPath 'HKCU:\\Software\\Policies\\Microsoft\\Windows\\Explorer')) { New-Item -Path 'HKCU:\\Software\\Policies\\Microsoft\\Windows\\Explorer' -Force | Out-Null }; Set-ItemProperty -Path 'HKCU:\\Software\\Policies\\Microsoft\\Windows\\Explorer' -Name DisableSearchBoxSuggestions -Value 1 -Type DWord",
         revert_cmd: "Remove-ItemProperty -Path 'HKCU:\\Software\\Policies\\Microsoft\\Windows\\Explorer' -Name DisableSearchBoxSuggestions -ErrorAction SilentlyContinue",
         requires_admin: false,
     },
@@ -1357,7 +1389,7 @@ pub const TWEAK_CATALOG: [TweakSpec; 27] = [
         category: "Giao diện",
         title: "Ẩn nút Widgets trên Taskbar",
         description: "Dùng Policy HKLM\\SOFTWARE\\Policies\\Microsoft\\Dsh (tránh lỗi UCPD trên Win11 23H2/24H2).",
-        apply_cmd: "New-Item -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Dsh' -Force | Out-Null; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Dsh' -Name AllowNewsAndInterests -Value 0 -Type DWord",
+        apply_cmd: "if (-not (Test-Path -LiteralPath 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Dsh')) { New-Item -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Dsh' -Force | Out-Null }; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Dsh' -Name AllowNewsAndInterests -Value 0 -Type DWord",
         revert_cmd: "Remove-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Dsh' -Name AllowNewsAndInterests -ErrorAction SilentlyContinue",
         requires_admin: true,
     },
@@ -1384,7 +1416,7 @@ pub const TWEAK_CATALOG: [TweakSpec; 27] = [
         category: "Windows Update",
         title: "Update kiểu WinUtil: ưu tiên bản vá bảo mật (trì hoãn Feature Update)",
         description: "Giữ bản vá bảo mật nhưng trì hoãn nâng cấp phiên bản lớn (thường ổn định hơn).",
-        apply_cmd: "New-Item -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate' -Force | Out-Null; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate' -Name DeferFeatureUpdates -Value 1 -Type DWord; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate' -Name DeferFeatureUpdatesPeriodInDays -Value 365 -Type DWord",
+        apply_cmd: "if (-not (Test-Path -LiteralPath 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate')) { New-Item -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate' -Force | Out-Null }; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate' -Name DeferFeatureUpdates -Value 1 -Type DWord; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate' -Name DeferFeatureUpdatesPeriodInDays -Value 365 -Type DWord",
         revert_cmd: "Remove-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate' -Name DeferFeatureUpdates,DeferFeatureUpdatesPeriodInDays -ErrorAction SilentlyContinue",
         requires_admin: true,
     },
@@ -1393,7 +1425,7 @@ pub const TWEAK_CATALOG: [TweakSpec; 27] = [
         category: "Windows Update",
         title: "Tắt tự động cập nhật Windows (Pause/Disable)",
         description: "Tắt NoAutoUpdate & chuyển wuauserv về Disabled (dùng Hoàn tác để bật lại).",
-        apply_cmd: "New-Item -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate\\AU' -Force | Out-Null; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate\\AU' -Name NoAutoUpdate -Value 1 -Type DWord; Stop-Service wuauserv -Force -ErrorAction SilentlyContinue; Set-Service wuauserv -StartupType Disabled",
+        apply_cmd: "if (-not (Test-Path -LiteralPath 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate\\AU')) { New-Item -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate\\AU' -Force | Out-Null }; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate\\AU' -Name NoAutoUpdate -Value 1 -Type DWord; Stop-Service wuauserv -Force -ErrorAction SilentlyContinue; Set-Service wuauserv -StartupType Disabled",
         revert_cmd: "Remove-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate\\AU' -Name NoAutoUpdate -ErrorAction SilentlyContinue; Set-Service wuauserv -StartupType Manual; Start-Service wuauserv -ErrorAction SilentlyContinue",
         requires_admin: true,
     },
@@ -1402,7 +1434,7 @@ pub const TWEAK_CATALOG: [TweakSpec; 27] = [
         category: "AI & Win11",
         title: "Tắt Windows Copilot",
         description: "Giảm RAM nền và ẩn nút Copilot trên Windows 10/11.",
-        apply_cmd: "New-Item -Path 'HKCU:\\Software\\Policies\\Microsoft\\Windows\\WindowsCopilot' -Force | Out-Null; Set-ItemProperty -Path 'HKCU:\\Software\\Policies\\Microsoft\\Windows\\WindowsCopilot' -Name TurnOffWindowsCopilot -Value 1 -Type DWord",
+        apply_cmd: "if (-not (Test-Path -LiteralPath 'HKCU:\\Software\\Policies\\Microsoft\\Windows\\WindowsCopilot')) { New-Item -Path 'HKCU:\\Software\\Policies\\Microsoft\\Windows\\WindowsCopilot' -Force | Out-Null }; Set-ItemProperty -Path 'HKCU:\\Software\\Policies\\Microsoft\\Windows\\WindowsCopilot' -Name TurnOffWindowsCopilot -Value 1 -Type DWord",
         revert_cmd: "Remove-ItemProperty -Path 'HKCU:\\Software\\Policies\\Microsoft\\Windows\\WindowsCopilot' -Name TurnOffWindowsCopilot -ErrorAction SilentlyContinue",
         requires_admin: false,
     },
@@ -1411,7 +1443,7 @@ pub const TWEAK_CATALOG: [TweakSpec; 27] = [
         category: "AI & Win11",
         title: "Tắt Windows Recall / Snapshots",
         description: "Ngăn Windows 11 lưu ảnh chụp màn hình phân tích AI nền.",
-        apply_cmd: "New-Item -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsAI' -Force | Out-Null; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsAI' -Name DisableAIDataAnalysis -Value 1 -Type DWord",
+        apply_cmd: "if (-not (Test-Path -LiteralPath 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsAI')) { New-Item -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsAI' -Force | Out-Null }; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsAI' -Name DisableAIDataAnalysis -Value 1 -Type DWord",
         revert_cmd: "Remove-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsAI' -Name DisableAIDataAnalysis -ErrorAction SilentlyContinue",
         requires_admin: true,
     },
@@ -1429,7 +1461,7 @@ pub const TWEAK_CATALOG: [TweakSpec; 27] = [
         category: "Lưu trữ",
         title: "Bật Storage Sense (tự dọn rác định kỳ)",
         description: "Để Windows tự dọn tệp tạm khi ổ sắp đầy hoặc theo lịch.",
-        apply_cmd: "New-Item -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\StorageSense\\Parameters\\StoragePolicy' -Force | Out-Null; Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\StorageSense\\Parameters\\StoragePolicy' -Name '01' -Value 1 -Type DWord",
+        apply_cmd: "if (-not (Test-Path -LiteralPath 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\StorageSense\\Parameters\\StoragePolicy')) { New-Item -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\StorageSense\\Parameters\\StoragePolicy' -Force | Out-Null }; Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\StorageSense\\Parameters\\StoragePolicy' -Name '01' -Value 1 -Type DWord",
         revert_cmd: "Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\StorageSense\\Parameters\\StoragePolicy' -Name '01' -Value 0 -Type DWord",
         requires_admin: false,
     },
@@ -1447,7 +1479,7 @@ pub const TWEAK_CATALOG: [TweakSpec; 27] = [
         category: "AI & Win11",
         title: "Tắt Copilot & Sidebar trên Microsoft Edge (Policy)",
         description: "Dùng chính sách chính thức của Edge (an toàn hơn nhiều so với xóa file trong EdgeUpdate).",
-        apply_cmd: "New-Item -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge' -Force | Out-Null; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge' -Name HubsSidebarEnabled -Value 0 -Type DWord; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge' -Name CopilotCDPPageContext -Value 0 -Type DWord; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge' -Name EdgeEntraCopilotPageContext -Value 0 -Type DWord; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge' -Name Microsoft365CopilotChatIconEnabled -Value 0 -Type DWord",
+        apply_cmd: "if (-not (Test-Path -LiteralPath 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge')) { New-Item -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge' -Force | Out-Null }; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge' -Name HubsSidebarEnabled -Value 0 -Type DWord; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge' -Name CopilotCDPPageContext -Value 0 -Type DWord; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge' -Name EdgeEntraCopilotPageContext -Value 0 -Type DWord; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge' -Name Microsoft365CopilotChatIconEnabled -Value 0 -Type DWord",
         revert_cmd: "Remove-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge' -Name HubsSidebarEnabled,CopilotCDPPageContext,EdgeEntraCopilotPageContext,Microsoft365CopilotChatIconEnabled -ErrorAction SilentlyContinue",
         requires_admin: true,
     },
@@ -1456,7 +1488,7 @@ pub const TWEAK_CATALOG: [TweakSpec; 27] = [
         category: "Game",
         title: "Bật Windows Game Mode",
         description: "Ưu tiên tài nguyên CPU/GPU cho game và tạm dừng thông báo/update khi chơi.",
-        apply_cmd: "New-Item -Path 'HKCU:\\Software\\Microsoft\\GameBar' -Force | Out-Null; Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\GameBar' -Name AutoGameModeEnabled -Value 1 -Type DWord",
+        apply_cmd: "if (-not (Test-Path -LiteralPath 'HKCU:\\Software\\Microsoft\\GameBar')) { New-Item -Path 'HKCU:\\Software\\Microsoft\\GameBar' -Force | Out-Null }; Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\GameBar' -Name AutoGameModeEnabled -Value 1 -Type DWord",
         revert_cmd: "Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\GameBar' -Name AutoGameModeEnabled -Value 0 -Type DWord",
         requires_admin: false,
     },
@@ -1465,7 +1497,7 @@ pub const TWEAK_CATALOG: [TweakSpec; 27] = [
         category: "Windows Update",
         title: "Tắt Delivery Optimization (chia sẻ P2P update)",
         description: "Đặt DODownloadMode = 0 (không tải/gửi bản cập nhật cho máy khác trong LAN/Internet).",
-        apply_cmd: "New-Item -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\DeliveryOptimization' -Force | Out-Null; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\DeliveryOptimization' -Name DODownloadMode -Value 0 -Type DWord",
+        apply_cmd: "if (-not (Test-Path -LiteralPath 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\DeliveryOptimization')) { New-Item -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\DeliveryOptimization' -Force | Out-Null }; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\DeliveryOptimization' -Name DODownloadMode -Value 0 -Type DWord",
         revert_cmd: "Remove-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\DeliveryOptimization' -Name DODownloadMode -ErrorAction SilentlyContinue",
         requires_admin: true,
     },
@@ -1474,7 +1506,7 @@ pub const TWEAK_CATALOG: [TweakSpec; 27] = [
         category: "Thông báo",
         title: "Tắt toàn bộ thông báo Windows (Toast)",
         description: "Tắt thông báo bật lên của Windows và ứng dụng ở Action Center.",
-        apply_cmd: "New-Item -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\PushNotifications' -Force | Out-Null; Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\PushNotifications' -Name ToastEnabled -Value 0 -Type DWord",
+        apply_cmd: "if (-not (Test-Path -LiteralPath 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\PushNotifications')) { New-Item -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\PushNotifications' -Force | Out-Null }; Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\PushNotifications' -Name ToastEnabled -Value 0 -Type DWord",
         revert_cmd: "Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\PushNotifications' -Name ToastEnabled -Value 1 -Type DWord",
         requires_admin: false,
     },
@@ -1483,7 +1515,7 @@ pub const TWEAK_CATALOG: [TweakSpec; 27] = [
         category: "Quyền riêng tư",
         title: "Tắt gửi báo cáo lỗi Windows (Error Reporting)",
         description: "Ngăn Windows Error Reporting (WER) tự gửi crash dump/báo cáo về Microsoft.",
-        apply_cmd: "New-Item -Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\Windows Error Reporting' -Force | Out-Null; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\Windows Error Reporting' -Name Disabled -Value 1 -Type DWord",
+        apply_cmd: "if (-not (Test-Path -LiteralPath 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\Windows Error Reporting')) { New-Item -Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\Windows Error Reporting' -Force | Out-Null }; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\Windows Error Reporting' -Name Disabled -Value 1 -Type DWord",
         revert_cmd: "Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\Windows Error Reporting' -Name Disabled -Value 0 -Type DWord",
         requires_admin: true,
     },
@@ -1492,7 +1524,7 @@ pub const TWEAK_CATALOG: [TweakSpec; 27] = [
         category: "Hiệu năng",
         title: "Tắt toàn bộ ứng dụng UWP chạy ngầm",
         description: "Ngăn các app Microsoft Store chạy nền tiết kiệm RAM/pin.",
-        apply_cmd: "New-Item -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\BackgroundAccessApplications' -Force | Out-Null; Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\BackgroundAccessApplications' -Name GlobalUserDisabled -Value 1 -Type DWord; New-Item -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\AppPrivacy' -Force | Out-Null; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\AppPrivacy' -Name LetAppsRunInBackground -Value 2 -Type DWord",
+        apply_cmd: "if (-not (Test-Path -LiteralPath 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\BackgroundAccessApplications')) { New-Item -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\BackgroundAccessApplications' -Force | Out-Null }; Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\BackgroundAccessApplications' -Name GlobalUserDisabled -Value 1 -Type DWord; if (-not (Test-Path -LiteralPath 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\AppPrivacy')) { New-Item -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\AppPrivacy' -Force | Out-Null }; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\AppPrivacy' -Name LetAppsRunInBackground -Value 2 -Type DWord",
         revert_cmd: "Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\BackgroundAccessApplications' -Name GlobalUserDisabled -Value 0 -Type DWord; Remove-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\AppPrivacy' -Name LetAppsRunInBackground -ErrorAction SilentlyContinue",
         requires_admin: true,
     },
@@ -1501,8 +1533,8 @@ pub const TWEAK_CATALOG: [TweakSpec; 27] = [
         category: "Hiệu năng",
         title: "Tối ưu Visual Effects (giữ chữ nét & thumbnail)",
         description: "Tắt animation cửa sổ/taskbar thừa nhưng giữ Smooth fonts, Thumbnails & Drag window contents.",
-        apply_cmd: "New-Item -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VisualEffects' -Force | Out-Null; Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VisualEffects' -Name VisualFXSetting -Value 3 -Type DWord; Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced' -Name IconsOnly -Value 0 -Type DWord; Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced' -Name TaskbarAnimations -Value 0 -Type DWord; Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced' -Name ListviewShadow -Value 1 -Type DWord; Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced' -Name ListviewAlphaSelect -Value 1 -Type DWord; Set-ItemProperty -Path 'HKCU:\\Control Panel\\Desktop' -Name DragFullWindows -Value '1'; Set-ItemProperty -Path 'HKCU:\\Control Panel\\Desktop' -Name FontSmoothing -Value '2'; Set-ItemProperty -Path 'HKCU:\\Control Panel\\Desktop' -Name FontSmoothingType -Value 2 -Type DWord; Set-ItemProperty -Path 'HKCU:\\Control Panel\\Desktop\\WindowMetrics' -Name MinAnimate -Value '0'",
-        revert_cmd: "New-Item -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VisualEffects' -Force | Out-Null; Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VisualEffects' -Name VisualFXSetting -Value 0 -Type DWord; Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced' -Name TaskbarAnimations -Value 1 -Type DWord; Set-ItemProperty -Path 'HKCU:\\Control Panel\\Desktop\\WindowMetrics' -Name MinAnimate -Value '1'",
+        apply_cmd: "if (-not (Test-Path -LiteralPath 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VisualEffects')) { New-Item -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VisualEffects' -Force | Out-Null }; Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VisualEffects' -Name VisualFXSetting -Value 3 -Type DWord; Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced' -Name IconsOnly -Value 0 -Type DWord; Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced' -Name TaskbarAnimations -Value 0 -Type DWord; Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced' -Name ListviewShadow -Value 1 -Type DWord; Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced' -Name ListviewAlphaSelect -Value 1 -Type DWord; Set-ItemProperty -Path 'HKCU:\\Control Panel\\Desktop' -Name DragFullWindows -Value '1'; Set-ItemProperty -Path 'HKCU:\\Control Panel\\Desktop' -Name FontSmoothing -Value '2'; Set-ItemProperty -Path 'HKCU:\\Control Panel\\Desktop' -Name FontSmoothingType -Value 2 -Type DWord; Set-ItemProperty -Path 'HKCU:\\Control Panel\\Desktop\\WindowMetrics' -Name MinAnimate -Value '0'",
+        revert_cmd: "if (-not (Test-Path -LiteralPath 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VisualEffects')) { New-Item -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VisualEffects' -Force | Out-Null }; Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VisualEffects' -Name VisualFXSetting -Value 0 -Type DWord; Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced' -Name TaskbarAnimations -Value 1 -Type DWord; Set-ItemProperty -Path 'HKCU:\\Control Panel\\Desktop\\WindowMetrics' -Name MinAnimate -Value '1'",
         requires_admin: false,
     },
     TweakSpec {
@@ -1510,7 +1542,7 @@ pub const TWEAK_CATALOG: [TweakSpec; 27] = [
         category: "Giao diện",
         title: "Menu chuột phải đầy đủ kiểu Windows 10 (winutil)",
         description: "Hiện thẳng menu đầy đủ không cần bấm 'Show more options' (restart Explorer để áp dụng).",
-        apply_cmd: "New-Item -Path 'HKCU:\\Software\\Classes\\CLSID\\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\\InprocServer32' -Force | Out-Null; Set-ItemProperty -Path 'HKCU:\\Software\\Classes\\CLSID\\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\\InprocServer32' -Name '(Default)' -Value ''",
+        apply_cmd: "if (-not (Test-Path -LiteralPath 'HKCU:\\Software\\Classes\\CLSID\\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\\InprocServer32')) { New-Item -Path 'HKCU:\\Software\\Classes\\CLSID\\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\\InprocServer32' -Force | Out-Null }; Set-ItemProperty -Path 'HKCU:\\Software\\Classes\\CLSID\\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\\InprocServer32' -Name '(Default)' -Value ''",
         revert_cmd: "Remove-Item -Path 'HKCU:\\Software\\Classes\\CLSID\\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}' -Recurse -Force -ErrorAction SilentlyContinue",
         requires_admin: false,
     },
@@ -1519,7 +1551,7 @@ pub const TWEAK_CATALOG: [TweakSpec; 27] = [
         category: "Giao diện",
         title: "Bật End Task khi chuột phải Taskbar (winutil)",
         description: "Đóng nhanh ứng dụng bị treo trực tiếp từ Taskbar không cần mở Task Manager.",
-        apply_cmd: "New-Item -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\\TaskbarDeveloperSettings' -Force | Out-Null; Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\\TaskbarDeveloperSettings' -Name TaskbarEndTask -Value 1 -Type DWord",
+        apply_cmd: "if (-not (Test-Path -LiteralPath 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\\TaskbarDeveloperSettings')) { New-Item -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\\TaskbarDeveloperSettings' -Force | Out-Null }; Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\\TaskbarDeveloperSettings' -Name TaskbarEndTask -Value 1 -Type DWord",
         revert_cmd: "Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\\TaskbarDeveloperSettings' -Name TaskbarEndTask -Value 0 -Type DWord",
         requires_admin: false,
     },
@@ -1528,7 +1560,7 @@ pub const TWEAK_CATALOG: [TweakSpec; 27] = [
         category: "Quyền riêng tư",
         title: "Chặn Windows tự cài app rác/gợi ý (winutil)",
         description: "Đặt DisableWindowsConsumerFeatures = 1 để Windows không tự cài app quảng cáo.",
-        apply_cmd: "New-Item -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\CloudContent' -Force | Out-Null; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\CloudContent' -Name DisableWindowsConsumerFeatures -Value 1 -Type DWord",
+        apply_cmd: "if (-not (Test-Path -LiteralPath 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\CloudContent')) { New-Item -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\CloudContent' -Force | Out-Null }; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\CloudContent' -Name DisableWindowsConsumerFeatures -Value 1 -Type DWord",
         revert_cmd: "Remove-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\CloudContent' -Name DisableWindowsConsumerFeatures -ErrorAction SilentlyContinue",
         requires_admin: true,
     },
@@ -1537,7 +1569,7 @@ pub const TWEAK_CATALOG: [TweakSpec; 27] = [
         category: "Quyền riêng tư",
         title: "Tắt Activity History (winutil)",
         description: "Ngăn Windows ghi và đồng bộ lịch sử hoạt động người dùng.",
-        apply_cmd: "New-Item -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\System' -Force | Out-Null; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\System' -Name EnableActivityFeed -Value 0 -Type DWord; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\System' -Name PublishUserActivities -Value 0 -Type DWord; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\System' -Name UploadUserActivities -Value 0 -Type DWord",
+        apply_cmd: "if (-not (Test-Path -LiteralPath 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\System')) { New-Item -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\System' -Force | Out-Null }; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\System' -Name EnableActivityFeed -Value 0 -Type DWord; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\System' -Name PublishUserActivities -Value 0 -Type DWord; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\System' -Name UploadUserActivities -Value 0 -Type DWord",
         revert_cmd: "Remove-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\System' -Name EnableActivityFeed,PublishUserActivities,UploadUserActivities -ErrorAction SilentlyContinue",
         requires_admin: true,
     },
@@ -1546,7 +1578,7 @@ pub const TWEAK_CATALOG: [TweakSpec; 27] = [
         category: "Hiệu năng",
         title: "Tắt tự đoán loại thư mục trong Explorer (winutil)",
         description: "Giúp mở thư mục nhiều ảnh/video/code nhanh hơn đáng kể.",
-        apply_cmd: "New-Item -Path 'HKCU:\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\Shell\\Bags\\AllFolders\\Shell' -Force | Out-Null; Set-ItemProperty -Path 'HKCU:\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\Shell\\Bags\\AllFolders\\Shell' -Name FolderType -Value 'NotSpecified'",
+        apply_cmd: "if (-not (Test-Path -LiteralPath 'HKCU:\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\Shell\\Bags\\AllFolders\\Shell')) { New-Item -Path 'HKCU:\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\Shell\\Bags\\AllFolders\\Shell' -Force | Out-Null }; Set-ItemProperty -Path 'HKCU:\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\Shell\\Bags\\AllFolders\\Shell' -Name FolderType -Value 'NotSpecified'",
         revert_cmd: "Remove-ItemProperty -Path 'HKCU:\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\Shell\\Bags\\AllFolders\\Shell' -Name FolderType -ErrorAction SilentlyContinue",
         requires_admin: false,
     },
@@ -1555,7 +1587,7 @@ pub const TWEAK_CATALOG: [TweakSpec; 27] = [
         category: "Quyền riêng tư",
         title: "Tắt theo dõi vị trí hệ thống (winutil)",
         description: "Chặn quyền truy cập vị trí chung của Windows và ứng dụng.",
-        apply_cmd: "New-Item -Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\location' -Force | Out-Null; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\location' -Name Value -Value 'Deny'",
+        apply_cmd: "if (-not (Test-Path -LiteralPath 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\location')) { New-Item -Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\location' -Force | Out-Null }; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\location' -Name Value -Value 'Deny'",
         revert_cmd: "Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\location' -Name Value -Value 'Allow'",
         requires_admin: true,
     },
@@ -1564,7 +1596,7 @@ pub const TWEAK_CATALOG: [TweakSpec; 27] = [
         category: "Bảo mật & OEM",
         title: "Tắt WPBT (ngăn BIOS/OEM tự bơm phần mềm) (winutil)",
         description: "Ngăn nhà sản xuất mainboard tự thực thi phần mềm từ firmware khi khởi động.",
-        apply_cmd: "New-Item -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager' -Force | Out-Null; Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager' -Name DisableWpbtExecution -Value 1 -Type DWord",
+        apply_cmd: "if (-not (Test-Path -LiteralPath 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager')) { New-Item -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager' -Force | Out-Null }; Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager' -Name DisableWpbtExecution -Value 1 -Type DWord",
         revert_cmd: "Remove-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager' -Name DisableWpbtExecution -ErrorAction SilentlyContinue",
         requires_admin: true,
     },
@@ -1775,7 +1807,7 @@ pub fn set_startup_enabled(hive: &str, name: &str, enabled: bool) -> Result<(), 
     let safe_name = name.replace('\'', "''");
     let flag: u8 = if enabled { 0x02 } else { 0x03 };
     let ps = format!(
-        "New-Item -Path '{path}' -Force | Out-Null; $b = [byte[]]({flag},0,0,0,0,0,0,0,0,0,0,0); Set-ItemProperty -Path '{path}' -Name '{safe_name}' -Value $b -Type Binary -ErrorAction Stop"
+        "if (-not (Test-Path -LiteralPath '{path}')) {{ New-Item -Path '{path}' -Force | Out-Null }}; $b = [byte[]]({flag},0,0,0,0,0,0,0,0,0,0,0); Set-ItemProperty -Path '{path}' -Name '{safe_name}' -Value $b -Type Binary -ErrorAction Stop"
     );
     let out = std::process::Command::new("powershell.exe")
         .args(["-NoProfile", "-Command", &ps])
@@ -2519,7 +2551,7 @@ pub fn set_ip_dhcp(_adapter: &str) -> Result<String, String> {
 #[cfg(target_os = "windows")]
 pub fn apply_printer_rpc_fix(enable: bool) -> Result<String, String> {
     let ps = if enable {
-        "New-Item -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Print' -Force | Out-Null; \
+        "if (-not (Test-Path -LiteralPath 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Print')) { New-Item -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Print' -Force | Out-Null }; \
          Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Print' -Name RpcAuthnLevelExemption -Value 1 -Type DWord; \
          Restart-Service Spooler -Force -ErrorAction SilentlyContinue"
     } else {
@@ -2543,10 +2575,10 @@ pub fn apply_printer_rpc_fix(_enable: bool) -> Result<String, String> {
 #[cfg(target_os = "windows")]
 pub fn apply_printer_client_policy(enable: bool) -> Result<String, String> {
     let ps = if enable {
-        "New-Item -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Printers\\RPC' -Force | Out-Null; \
+        "if (-not (Test-Path -LiteralPath 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Printers\\RPC')) { New-Item -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Printers\\RPC' -Force | Out-Null }; \
          Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Printers\\RPC' -Name RpcUseNamedPipeProtocol -Value 1 -Type DWord; \
          Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Printers\\RPC' -Name RpcProtocols -Value 7 -Type DWord; \
-         New-Item -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Printers\\PointAndPrint' -Force | Out-Null; \
+         if (-not (Test-Path -LiteralPath 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Printers\\PointAndPrint')) { New-Item -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Printers\\PointAndPrint' -Force | Out-Null }; \
          Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Printers\\PointAndPrint' -Name Restricted -Value 0 -Type DWord; \
          Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Printers\\PointAndPrint' -Name NoWarningNoElevationOnInstall -Value 1 -Type DWord; \
          gpupdate /force | Out-Null"
@@ -2816,5 +2848,60 @@ mod tests {
             assert!(!t.apply_cmd.is_empty());
             assert!(!t.revert_cmd.is_empty());
         }
+    }
+
+    #[test]
+    fn tweak_commands_never_use_unguarded_new_item_force() {
+        fn assert_guarded(label: &str, cmd: &str) {
+            let needle = "New-Item -Path ";
+            let mut offset = 0;
+            while let Some(rel) = cmd[offset..].find(needle) {
+                let pos = offset + rel;
+                let before = &cmd[..pos];
+                let rest = &cmd[pos + needle.len()..];
+                let path_end = rest.find(" -Force").unwrap_or_else(|| {
+                    panic!("{label}: New-Item without expected -Force: {cmd}")
+                });
+                let path = rest[..path_end].trim();
+                let expected_guard = format!("if (-not (Test-Path -LiteralPath {path})) {{ ");
+                assert!(
+                    before.ends_with(&expected_guard),
+                    "{label}: unguarded New-Item -Force on {path} (calling it on an existing registry key wipes all values and subkeys!)"
+                );
+                offset = pos + needle.len();
+            }
+        }
+
+        for t in TWEAK_CATALOG {
+            assert_guarded(t.id, t.apply_cmd);
+            assert_guarded(t.id, t.revert_cmd);
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn clean_target_dir_skips_windows_junction_target() {
+        let root = tempfile::tempdir().expect("root tempdir");
+        let outside = tempfile::tempdir().expect("outside tempdir");
+        let sentinel = outside.path().join("keep.txt");
+        std::fs::write(&sentinel, b"do-not-delete").expect("write sentinel");
+
+        let link = root.path().join("junc");
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(outside.path())
+            .status()
+            .expect("mklink junction");
+        assert!(status.success(), "mklink /J must succeed");
+
+        let tmp = root.path().join("real.tmp");
+        std::fs::write(&tmp, b"1234").expect("write tmp");
+
+        let res = clean_target_dir(root.path()).expect("clean root");
+        assert_eq!(res.removed, 1);
+        assert_eq!(res.skipped, 1);
+        assert!(sentinel.exists(), "junction target file must survive");
+        assert!(link.exists(), "junction itself must be skipped");
     }
 }

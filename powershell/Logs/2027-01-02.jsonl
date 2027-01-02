@@ -1,0 +1,3 @@
+{"timestamp":"2027-01-02T17:20:26.9212454+07:00","taskId":"INIT","taskName":"App Startup","status":"Started","message":"TM-WinCare v1.4.0 initialized successfully","backupId":"","requiresRestart":false,"os":"22H2 Build 19045","user":"TUANMJNH\\tuanmjnh"}
+{"timestamp":"2027-01-02T17:20:28.2445173+07:00","taskId":"TEST_LOG","taskName":"Test Log","status":"Info","message":"Create user net user test [REDACTED] /add","backupId":"","requiresRestart":false,"os":"22H2 Build 19045","user":"TUANMJNH\\tuanmjnh"}
+{"timestamp":"2027-01-02T17:20:32.0740224+07:00","taskId":"INIT","taskName":"App Startup","status":"Started","message":"TM-WinCare v1.4.0 initialized successfully","backupId":"","requiresRestart":false,"os":"22H2 Build 19045","user":"TUANMJNH\\tuanmjnh"}
